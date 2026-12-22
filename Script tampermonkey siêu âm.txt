@@ -1,0 +1,555 @@
+// ==UserScript==
+// @name         VRPACS-RIS Unified Master (Auto-Login + 4D Filter + Notifier v4.2)
+// @namespace    http://tampermonkey.net/
+// @version      4.2
+// @description  Hợp nhất hoàn chỉnh: Tự động đăng nhập, chọn máy 4D, click "Hôm nay" mỗi 8s và không bỏ sót ca sau khi login
+// @author       BS_CDHA
+// @match        https://ttytthanhmien.cdha.com.vn/*
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
+// @run-at       document-idle
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    // ================== CẤU HÌNH HỆ THỐNG ==================
+    const CONFIG = {
+        SCAN_INTERVAL_SEC: 10,                 // Chu kỳ click "Hôm nay" & quét danh sách: 8 giây / lần
+        LOGOUT_CHECK_SEC: 30,                 // Chu kỳ kiểm tra đăng nhập lại khi bị logout: 30 giây / lần
+        WAIT_AFTER_LOGIN_MS: 5000,            // Chờ đúng 5 giây sau khi click nút Đăng nhập
+        TARGET_MACHINE: "Siêu âm màu 4D",     // Tên máy cần chọn
+        FILTER_BUTTON_TEXT: "Hôm nay",        // Nút cần click mỗi 8 giây
+        LOCAL_SERVER_URL: "http://127.0.0.1:8989",
+
+        // Cấu hình tự động F5 làm mới trang theo khung giờ cố định trong ngày (hệ 24 giờ)
+        force_F5: "on",                       // "on" hoặc "off"
+        time_F5_hour: 0,                      // Giờ thực hiện F5 (0 - 23)
+        time_F5_minute: 1,                    // Phút thực hiện F5 (0 - 59)
+
+        // Cấu hình âm thanh cảnh báo trên PC (ĐÃ TẮT LOA CHROME - CHUYỂN SANG PYTHON)
+        SOUND_PC: "OFF",
+        TIME_SOUND_NEW_CASE_SEC: 600,
+        TIME_SOUND_LOGOUT_SEC: 15,
+
+        // Tài khoản dự phòng (Điền mật khẩu vào FALLBACK_PASSWORD nếu cần)
+        FALLBACK_USERNAME: "ntthanh",
+        FALLBACK_PASSWORD: "BVTM!@#26@"
+    };
+    // =======================================================
+
+    const knownLocalKeys = new Set();
+    let isBusy = false;
+    let busyStartTime = 0;
+    let isLoggedOutNotified = false;
+    let lastLoginAttemptTime = 0;
+    let isInitialSeeded = false;
+    let audioCtx = null;
+    let activeAlarmTimer = null;
+
+    const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+    // ================== KIỂM TRA TỰ ĐỘNG F5 ĐÚNG GIỜ ==================
+    function checkForceF5() {
+        if (!CONFIG.force_F5 || CONFIG.force_F5.toLowerCase() !== "on") return false;
+        const now = new Date();
+        if (now.getHours() === Number(CONFIG.time_F5_hour) && now.getMinutes() === Number(CONFIG.time_F5_minute)) {
+            const todayKey = `vrpacs_f5_${now.getFullYear()}_${now.getMonth() + 1}_${now.getDate()}_${CONFIG.time_F5_hour}_${CONFIG.time_F5_minute}`;
+            if (!sessionStorage.getItem(todayKey)) {
+                sessionStorage.setItem(todayKey, "done");
+                window.location.reload();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ================== 1. QUẢN LÝ ÂM THANH ==================
+    function getAudioContext() {
+        if (!audioCtx) {
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            if (AudioContext) audioCtx = new AudioContext();
+        }
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+        return audioCtx;
+    }
+
+    function playSingleBeep(durationMs = 150, freq = 880) {
+        try {
+            const ctx = getAudioContext();
+            if (!ctx) return;
+            const osc = ctx.createOscillator();
+            const gainNode = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(freq, ctx.currentTime);
+            gainNode.gain.setValueAtTime(0.001, ctx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.3, ctx.currentTime + 0.02);
+            gainNode.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (durationMs / 1000));
+            osc.connect(gainNode);
+            gainNode.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + (durationMs / 1000));
+        } catch (e) {}
+    }
+
+    function stopAlarmBip() {
+        if (activeAlarmTimer) {
+            clearInterval(activeAlarmTimer);
+            activeAlarmTimer = null;
+        }
+    }
+
+    function triggerAlarmBip(durationSec, freq = 880) {
+        if (CONFIG.SOUND_PC.toUpperCase() !== "ON" || durationSec <= 0) return;
+        stopAlarmBip();
+        const intervalMs = 400;
+        const totalRuns = Math.floor((durationSec * 1000) / intervalMs);
+        let count = 0;
+        playSingleBeep(150, freq);
+        activeAlarmTimer = setInterval(() => {
+            count++;
+            if (count >= totalRuns) {
+                stopAlarmBip();
+                return;
+            }
+            playSingleBeep(150, freq);
+        }, intervalMs);
+    }
+
+    window.addEventListener("click", () => { getAudioContext(); }, { once: true });
+
+    // ================== 2. GIAO TIẾP PYTHON BOT ==================
+    function postToLocalServer(payload, callback) {
+        GM_xmlhttpRequest({
+            method: "POST",
+            url: CONFIG.LOCAL_SERVER_URL,
+            headers: { "Content-Type": "application/json" },
+            data: JSON.stringify(payload),
+            timeout: 4000,
+            onload: function(res) {
+                if (callback) {
+                    try { callback(JSON.parse(res.responseText)); } catch(e) {}
+                }
+            },
+            onerror: function() {}
+        });
+    }
+
+    // ================== 3. TƯƠNG TÁC GIAO DIỆN REACTJS ==================
+    function setReactInputValue(inputElement, value) {
+        if (!inputElement) return;
+        const nativeSetter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value"
+        ).set;
+        nativeSetter.call(inputElement, value);
+        inputElement.dispatchEvent(new Event("input", { bubbles: true }));
+        inputElement.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    function realClick(el) {
+        if (!el) return;
+        try {
+            const rect = el.getBoundingClientRect();
+            const clientX = rect.left + rect.width / 2;
+            const clientY = rect.top + rect.height / 2;
+            ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(type => {
+                el.dispatchEvent(new MouseEvent(type, {
+                    view: window,
+                    bubbles: true,
+                    cancelable: true,
+                    clientX: clientX,
+                    clientY: clientY,
+                    buttons: 1
+                }));
+            });
+        } catch (e) {
+            el.click();
+        }
+    }
+
+    function isLoggedOutPage() {
+        const isLoginUrl = window.location.pathname.includes("login") || window.location.href.includes("/login");
+        const loginForm = document.querySelector("form.login-new-form");
+        const submitBtn = document.querySelector("button.login-new-submit");
+        const userHeader = document.querySelector(".headerTop .username, #vr-treeview-left");
+
+        if (isLoginUrl || loginForm || submitBtn) return true;
+        if (!userHeader && document.querySelector("input#password")) return true;
+        return false;
+    }
+
+    function isMachineChecked(fileItem) {
+        if (!fileItem) return false;
+        const label = fileItem.querySelector('label.ant-checkbox-wrapper');
+        const span = fileItem.querySelector('span.ant-checkbox');
+        return Boolean(
+            (label && label.classList.contains('ant-checkbox-wrapper-checked')) ||
+            (span && span.classList.contains('ant-checkbox-checked'))
+        );
+    }
+
+    function toggleAntCheckbox(fileItem) {
+        if (!fileItem) return;
+        const inner = fileItem.querySelector('.ant-checkbox-inner');
+        const span = fileItem.querySelector('.ant-checkbox');
+        const label = fileItem.querySelector('label.ant-checkbox-wrapper');
+        const input = fileItem.querySelector('input.ant-checkbox-input');
+
+        if (input) {
+            input.click();
+        } else if (inner) {
+            realClick(inner);
+        } else if (span) {
+            realClick(span);
+        } else if (label) {
+            realClick(label);
+        }
+    }
+
+    // ================== 4. CHỌN MÁY SIÊU ÂM MÀU 4D ==================
+    async function select4DMachineSmart(sendNotify = false) {
+        const fileItems = Array.from(document.querySelectorAll('#vr-treeview-left .ant-dropdown-trigger.file'));
+        if (fileItems.length === 0) return false;
+
+        let targetItem = null;
+        let targetName = "";
+        let otherCheckedItems = [];
+
+        for (const item of fileItems) {
+            const textDiv = item.querySelector('div.text');
+            const name = textDiv ? textDiv.textContent.trim() : "";
+
+            if (name.includes(CONFIG.TARGET_MACHINE)) {
+                targetItem = item;
+                targetName = name;
+            } else if (isMachineChecked(item)) {
+                otherCheckedItems.push(item);
+            }
+        }
+
+        if (!targetItem) return false;
+
+        if (isMachineChecked(targetItem) && otherCheckedItems.length === 0) {
+            if (sendNotify) {
+                const countEl = document.querySelector('#patientWaitingCounter');
+                const count = countEl ? countEl.textContent.trim() : "?";
+                postToLocalServer({
+                    action: "AUTO_LOGIN_SUCCESS",
+                    message: `✅ <b>ĐĂNG NHẬP LẠI THÀNH CÔNG!</b>\n🖥 Đã chọn riêng máy: <b>${targetName}</b>\n👥 Số ca chờ: <b>${count} ca</b>`
+                });
+            }
+            return true;
+        }
+
+        const targetTextDiv = targetItem.querySelector('div.text');
+        if (targetTextDiv) {
+            realClick(targetTextDiv);
+            await sleep(600);
+        }
+
+        const remainingOthers = fileItems.filter(item => !item.textContent.includes(CONFIG.TARGET_MACHINE) && isMachineChecked(item));
+        if (remainingOthers.length > 0) {
+            for (const otherItem of remainingOthers) {
+                toggleAntCheckbox(otherItem);
+                await sleep(100);
+            }
+            await sleep(300);
+        }
+
+        if (!isMachineChecked(targetItem)) {
+            toggleAntCheckbox(targetItem);
+            await sleep(300);
+        }
+
+        const finalOthers = fileItems.filter(item => !item.textContent.includes(CONFIG.TARGET_MACHINE) && isMachineChecked(item));
+        const isOnly4D = isMachineChecked(targetItem) && finalOthers.length === 0;
+
+        if (sendNotify) {
+            const countEl = document.querySelector('#patientWaitingCounter');
+            const count = countEl ? countEl.textContent.trim() : "?";
+            postToLocalServer({
+                action: "AUTO_LOGIN_SUCCESS",
+                message: `✅ <b>ĐĂNG NHẬP LẠI THÀNH CÔNG!</b>\n🖥 Đã chọn máy: <b>${targetName}</b>\n👥 Số ca chờ: <b>${count} ca</b>`
+            });
+        }
+
+        return isOnly4D;
+    }
+
+    // ================== 5. CLICK NÚT "HÔM NAY" ==================
+    function clickMinus3DaysButton() {
+        const buttons = document.querySelectorAll(".sub-center-tool button, #filterDay button, header button");
+        let clicked = false;
+
+        for (const btn of buttons) {
+            const text = btn.textContent ? btn.textContent.trim() : "";
+            if (text === CONFIG.FILTER_BUTTON_TEXT && btn.offsetParent !== null) {
+                realClick(btn);
+                btn.click();
+                clicked = true;
+                break;
+            }
+        }
+
+        if (!clicked) {
+            for (const btn of buttons) {
+                if (btn.textContent && btn.textContent.trim() === CONFIG.FILTER_BUTTON_TEXT) {
+                    btn.click();
+                    break;
+                }
+            }
+        }
+    }
+
+    // ================== 6. QUÉT BẢNG CHỜ & BÁO CA MỚI ==================
+    function getFullDiagnosisText(cell) {
+        if (!cell) return "";
+        let text = cell.textContent.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+        let cleanShort = text.replace(/\.\.\./g, "").trim();
+
+        if (!cleanShort || cleanShort.length < 4) return text;
+
+        const tooltips = document.querySelectorAll(".ant-tooltip-inner");
+        for (let tt of tooltips) {
+            const tText = tt.textContent.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+            if (tText.includes(cleanShort) && tText.length > cleanShort.length) {
+                return tText;
+            }
+        }
+
+        if (text.includes("...")) {
+            const panel = document.querySelector("#conlusion");
+            if (panel) {
+                const elements = panel.querySelectorAll("h3, p, div");
+                for (let el of elements) {
+                    const elText = el.textContent.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+                    if (elText.includes(cleanShort) && elText.length > cleanShort.length && elText.length < 500) {
+                        return elText;
+                    }
+                }
+            }
+        }
+        return text;
+    }
+
+    function extractPatientFromRow(row) {
+        const cells = row.querySelectorAll("td");
+        if (cells.length < 10) return null;
+
+        const studyId     = cells[1].textContent.replace(/[\r\n\t]+/g, ' ').trim();
+        const patientCode = cells[2].textContent.replace(/[\r\n\t]+/g, ' ').trim();
+        const name        = (cells[3].querySelector("b") ? cells[3].querySelector("b").textContent : cells[3].textContent).replace(/[\r\n\t]+/g, ' ').trim();
+        const age         = cells[5].textContent.replace(/[\r\n\t]+/g, ' ').trim();
+        const gender      = cells[6].textContent.replace(/[\r\n\t]+/g, ' ').trim();
+        const fullInd     = cells[7].textContent.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+        const doctor      = (cells[8].querySelector("b") ? cells[8].querySelector("b").textContent : "").replace(/[\r\n\t]+/g, ' ').trim();
+        const diagnosis   = getFullDiagnosisText(cells[9]);
+
+        const timeMatch   = fullInd.match(/\d{2}:\d{2}\s+\d{2}\/\d{2}\/\d{4}/);
+        const orderTime   = timeMatch ? timeMatch[0] : "";
+        const indication  = fullInd.replace(orderTime, "").replace(/^[\s-]+/, "").trim();
+
+        const cleanKey = (studyId && studyId.length > 3) ? studyId : `${patientCode}_${orderTime}_${indication.substring(0, 15)}`;
+
+        const formattedMessage = [
+            `👤 ${name} ${age}t`,
+            `📋 ${orderTime ? orderTime + ' - ' : ''}${indication}`,
+            `📌${diagnosis}`,
+            `👨‍⚕️ Bs: ${doctor}`
+        ].join('\n');
+
+        return {
+            uniqueKey: cleanKey,
+            patientCode: patientCode,
+            name: name,
+            age: age,
+            gender: gender,
+            time: orderTime,
+            indication: indication,
+            doctor: doctor,
+            diagnosis: diagnosis,
+            message: formattedMessage
+        };
+    }
+
+    function scanWaitingTable(allowSendNewCases = true) {
+        if (isLoggedOutPage()) return;
+
+        const rows = document.querySelectorAll("#tableWaiting tbody tr.custom-table-row");
+        if (!rows || rows.length === 0) {
+            // ĐÓN NHẬN PHẢN HỒI stop_sound TỪ PYTHON MỖI 10 GIÂY
+            postToLocalServer({ action: "HEARTBEAT", count: 0, patients: [] }, function(res) {
+                if (res && res.stop_sound) {
+                    stopAlarmBip();
+                }
+            });
+            if (allowSendNewCases) isInitialSeeded = true;
+            return;
+        }
+
+        if (!isInitialSeeded && allowSendNewCases) {
+            rows.forEach(row => {
+                const p = extractPatientFromRow(row);
+                if (p) knownLocalKeys.add(p.uniqueKey);
+            });
+            isInitialSeeded = true;
+        }
+
+        const currentPatients = [];
+        const newlyDetected = [];
+
+        rows.forEach(row => {
+            const patientObj = extractPatientFromRow(row);
+            if (!patientObj) return;
+
+            currentPatients.push(patientObj);
+
+            if (allowSendNewCases && !knownLocalKeys.has(patientObj.uniqueKey)) {
+                knownLocalKeys.add(patientObj.uniqueKey);
+                newlyDetected.push(patientObj);
+            }
+        });
+
+        // ĐÓN NHẬN PHẢN HỒI stop_sound TỪ PYTHON MỖI 10 GIÂY (kèm danh sách chờ cho lệnh 'ds')
+        const waitingSummary = currentPatients.map(p => ({
+            name: p.name,
+            age: p.age,
+            indication: p.indication,
+            time: p.time,
+            patientCode: p.patientCode
+        }));
+        postToLocalServer({ action: "HEARTBEAT", count: currentPatients.length, patients: waitingSummary }, function(res) {
+            if (res && res.stop_sound) {
+                stopAlarmBip();
+            }
+        });
+
+        if (allowSendNewCases && newlyDetected.length > 0) {
+            postToLocalServer({ action: "NEW_PATIENTS", patients: newlyDetected }, function(res) {
+                if (res && res.new_count > 0) {
+                    triggerAlarmBip(CONFIG.TIME_SOUND_NEW_CASE_SEC, 880);
+                }
+            });
+        }
+    }
+
+    // ================== 7. XỬ LÝ TỰ ĐỘNG ĐĂNG NHẬP LẠI ==================
+    async function handleAutoLogin() {
+        const now = Date.now();
+
+        if (!isLoggedOutNotified) {
+            isLoggedOutNotified = true;
+            postToLocalServer({ action: "LOGOUT_ALERT" });
+            triggerAlarmBip(CONFIG.TIME_SOUND_LOGOUT_SEC, 1200);
+        }
+
+        if (lastLoginAttemptTime > 0 && (now - lastLoginAttemptTime < CONFIG.LOGOUT_CHECK_SEC * 1000)) {
+            return;
+        }
+        lastLoginAttemptTime = now;
+
+        const userInput = document.querySelector('#userName');
+        const passInput = document.querySelector('#password');
+        const submitBtn = document.querySelector('button.login-new-submit');
+
+        if (!userInput || !passInput || !submitBtn) return;
+
+        userInput.focus();
+        if (CONFIG.FALLBACK_USERNAME && !userInput.value) {
+            setReactInputValue(userInput, CONFIG.FALLBACK_USERNAME);
+        } else if (userInput.value) {
+            setReactInputValue(userInput, userInput.value);
+        }
+
+        passInput.focus();
+        if (CONFIG.FALLBACK_PASSWORD) {
+            setReactInputValue(passInput, CONFIG.FALLBACK_PASSWORD);
+        } else if (passInput.value) {
+            setReactInputValue(passInput, passInput.value);
+        }
+
+        await sleep(400);
+        realClick(submitBtn);
+        submitBtn.click();
+
+        await sleep(CONFIG.WAIT_AFTER_LOGIN_MS);
+
+        if (!isLoggedOutPage()) {
+            stopAlarmBip();
+            isLoggedOutNotified = false;
+
+            // XÓA SẠCH BỘ NHỚ ĐỆM CŨ ĐỂ KHÔNG BỊ BỎ SÓT BẤT KỲ BỆNH NHÂN NÀO VỪA CÓ LÚC MẤT KẾT NỐI
+            knownLocalKeys.clear();
+            isInitialSeeded = false;
+
+            for (let i = 0; i < 4; i++) {
+                const ok = await select4DMachineSmart(i === 0);
+                if (ok) break;
+                await sleep(1000);
+            }
+
+            clickMinus3DaysButton();
+            await sleep(1500);
+            scanWaitingTable(true);
+        }
+    }
+
+    // ================== 8. VÒNG LẶP CHÍNH ==================
+    async function masterCycle() {
+        if (checkForceF5()) return;
+
+        if (isBusy) {
+            if (Date.now() - busyStartTime > 20000) {
+                isBusy = false;
+            } else {
+                return;
+            }
+        }
+
+        isBusy = true;
+        busyStartTime = Date.now();
+
+        try {
+            if (isLoggedOutPage()) {
+                await handleAutoLogin();
+                return;
+            }
+
+            if (isLoggedOutNotified) {
+                isLoggedOutNotified = false;
+                stopAlarmBip();
+            }
+
+            const isOnly4DSelected = await select4DMachineSmart(false);
+            clickMinus3DaysButton();
+
+            await sleep(1800);
+            scanWaitingTable(isOnly4DSelected);
+
+        } catch (err) {
+            console.error("[Master-v4.2] Lỗi:", err);
+        } finally {
+            isBusy = false;
+        }
+    }
+
+    function startWorkerTimer(callback, intervalMs) {
+        const workerBlob = new Blob([`
+            setInterval(function() {
+                postMessage("tick");
+            }, ${intervalMs});
+        `], { type: "text/javascript" });
+
+        const worker = new Worker(URL.createObjectURL(workerBlob));
+        worker.onmessage = function() {
+            callback();
+        };
+    }
+
+    setTimeout(() => {
+        masterCycle();
+        startWorkerTimer(masterCycle, CONFIG.SCAN_INTERVAL_SEC * 1000);
+    }, 2500);
+
+})();
