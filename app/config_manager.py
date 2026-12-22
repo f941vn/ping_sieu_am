@@ -4,7 +4,7 @@ import copy
 import json
 import os
 import threading
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.database import DatabaseManager
 
@@ -28,6 +28,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "telegram_enabled": True,
     "telegram_bot_token": "",
     "telegram_chat_id": "",
+    "telegram_viewers": [],  # Danh sách người nhận phân quyền thấp hơn: [{"name": "...", "chat_id": "...", "role": "notify_only"|"viewer", "enabled": true}]
     "telegram_send_delay_sec": 3.0,
     "telegram_max_batch": 5,
     "screenshot_quality": 45,
@@ -79,6 +80,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "sound_test": {
         "duration_sec": 5,
     },
+
+    # --- Lịch phát loa theo khung giờ (đặc biệt hữu ích cho trực đêm) ---
+    "sound_schedule_mode": "always",  # "always" (cả ngày, trừ giờ im lặng) hoặc "active_window" (chỉ phát trong khung giờ chỉ định)
+    "sound_active_start": "22:00",
+    "sound_active_end": "06:30",
 
     # --- Khung giờ im lặng (Quiet Hours) ---
     "quiet_hours_enabled": False,
@@ -200,6 +206,24 @@ class ConfigManager:
         os.makedirs(folder, exist_ok=True)
         return os.path.join(folder, "database.db")
 
+    @staticmethod
+    def _is_time_in_window(now_hm: str, start_str: str, end_str: str) -> bool:
+        try:
+            sh, sm = [int(x) for x in start_str.strip().split(":")]
+            eh, em = [int(x) for x in end_str.strip().split(":")]
+            nh, nm = [int(x) for x in now_hm.strip().split(":")]
+            start_min = sh * 60 + sm
+            end_min = eh * 60 + em
+            now_min = nh * 60 + nm
+            if start_min == end_min:
+                return True
+            if start_min < end_min:
+                return start_min <= now_min < end_min
+            # Khung giờ qua đêm (ví dụ 22:00 -> 06:30)
+            return now_min >= start_min or now_min < end_min
+        except Exception:
+            return False
+
     def is_in_quiet_hours(self, now_hm: str = "") -> bool:
         """Kiểm tra thời điểm hiện tại (HH:MM) có nằm trong khung giờ im lặng không."""
         with self._lock:
@@ -207,19 +231,38 @@ class ConfigManager:
                 return False
             start_str = str(self._config.get("quiet_start", "12:00")).strip()
             end_str = str(self._config.get("quiet_end", "13:30")).strip()
-        try:
+        if not now_hm:
             import time as _time
-            if not now_hm:
-                now_hm = _time.strftime("%H:%M")
-            sh, sm = [int(x) for x in start_str.split(":")]
-            eh, em = [int(x) for x in end_str.split(":")]
-            nh, nm = [int(x) for x in now_hm.split(":")]
-            start_min = sh * 60 + sm
-            end_min = eh * 60 + em
-            now_min = nh * 60 + nm
-            if start_min <= end_min:
-                return start_min <= now_min < end_min
-            # Khung giờ qua đêm (ví dụ 22:00 -> 06:30)
-            return now_min >= start_min or now_min < end_min
-        except Exception:
-            return False
+            now_hm = _time.strftime("%H:%M")
+        return self._is_time_in_window(now_hm, start_str, end_str)
+
+    def is_sound_allowed_now(self, now_hm: str = "") -> Tuple[bool, str]:
+        """Kiểm tra hiện tại có được phép phát loa không theo chế độ lịch loa & giờ im lặng."""
+        if not now_hm:
+            import time as _time
+            now_hm = _time.strftime("%H:%M")
+        with self._lock:
+            mode = str(self._config.get("sound_schedule_mode", "always")).strip()
+            active_start = str(self._config.get("sound_active_start", "22:00")).strip()
+            active_end = str(self._config.get("sound_active_end", "06:30")).strip()
+            quiet_on = bool(self._config.get("quiet_hours_enabled", False))
+            quiet_start = str(self._config.get("quiet_start", "12:00")).strip()
+            quiet_end = str(self._config.get("quiet_end", "13:30")).strip()
+
+        if mode == "active_window":
+            if self._is_time_in_window(now_hm, active_start, active_end):
+                return True, f"Trong giờ báo loa ({active_start} – {active_end})"
+            return False, f"Ngoài giờ báo loa ({active_start} – {active_end})"
+
+        if quiet_on and self._is_time_in_window(now_hm, quiet_start, quiet_end):
+            return False, f"Đang giờ im lặng ({quiet_start} – {quiet_end})"
+
+        return True, "Sẵn sàng báo loa"
+
+    def get_telegram_viewers(self) -> List[Dict[str, Any]]:
+        """Trả về danh sách người nhận Telegram phụ đã cấu hình."""
+        with self._lock:
+            raw = self._config.get("telegram_viewers", [])
+            if not isinstance(raw, list):
+                return []
+            return copy.deepcopy(raw)

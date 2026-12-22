@@ -150,8 +150,18 @@ def apply_ttk_theme(root, theme_name: str = "dark") -> Dict[str, str]:
         background=p["surface"],
         foreground=p["fg"],
         font=("Segoe UI", 11),
+        padding=(4, 4),
     )
     style.map("TCheckbutton", background=[("active", p["surface"])])
+
+    style.configure(
+        "TRadiobutton",
+        background=p["surface"],
+        foreground=p["fg"],
+        font=("Segoe UI", 11),
+        padding=(4, 4),
+    )
+    style.map("TRadiobutton", background=[("active", p["surface"])])
 
     style.configure(
         "TEntry",

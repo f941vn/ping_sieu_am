@@ -13,6 +13,9 @@ Phần mềm giám sát danh sách chờ bệnh nhân siêu âm 4D (VRPACS-RIS),
   - **Âm lượng tăng dần**, **Tạm tắt loa nhanh (Snooze 15p/30p)**, và **Khung giờ im lặng (Quiet Hours)**.
 - **Quản lý lịch sử bệnh nhân SQLite**: Tìm kiếm, lọc theo ngày, xem chi tiết, đọc lại tên qua loa, gửi lại Telegram và xuất file CSV mở trực tiếp trên Excel.
 - **Từ khóa ca Ưu tiên / Cấp cứu**: Tự động gắn cờ 🔥 và phát còi khẩn cấp khi chỉ định/chẩn đoán khớp từ khóa.
+- **Trang Chính tối giản, thân thiện cho phòng trực**: Hiển thị rõ trạng thái hoạt động, số bệnh nhân đang chờ, số ca hôm nay, số lượt quét và danh sách bệnh nhân quét được trong ngày. Nhật ký kỹ thuật và các công cụ test được tách riêng sang tab **Nhật Ký**.
+- **Lịch phát loa theo khung giờ (phù hợp trực đêm)**: Chọn phát cả ngày (trừ giờ im lặng) hoặc **chỉ phát loa trong khung giờ chỉ định** (ví dụ `22:00 – 06:30`).
+- **Phân quyền nhiều người nhận Telegram**: Hỗ trợ thêm nhiều Chat ID phụ với quyền **Chỉ nhận tin** hoặc **Nhận tin + xem `ds`/`p`/`tk`** — không có quyền tắt/bật bot, tắt loa hay chụp màn hình như Admin.
 - **Lưu toàn bộ cài đặt vào SQLite (`database.db`)**: Mọi cấu hình hệ thống, Telegram, âm thanh và cả trạng thái **Bật/Tắt (`on`/`off`)** đều được lưu cục bộ trong `C:\Tools\ping_sieu_am\database.db`. Nếu đã chuyển sang `off`, khi mở lại phần mềm bot chỉ gửi 1 tin báo đã khởi động (đang ở chế độ OFF), không báo cáo thường xuyên nữa.
 - **Điều khiển từ xa qua Telegram**: `ds` (xem danh sách bệnh nhân còn treo trên máy gồm tên, tuổi, chỉ định), `p`, `c`, `ok`, `loa`, `on`, `off`, `mute`, `unmute`, `snooze 15`, `tk`, `help`.
 
@@ -33,11 +36,12 @@ ping_sieu_am/
     └── gui/
         ├── theme.py                     # Dark / Light Theme cho Tkinter & ttk
         ├── main_window.py               # Cửa sổ chính + Header + phím tắt
-        ├── tab_dashboard.py             # Tab 1: Tổng quan & Nhật ký
+        ├── tab_dashboard.py             # Tab 1: Trang Chính tối giản & danh sách BN hôm nay
         ├── tab_patients.py              # Tab 2: Danh sách bệnh nhân & Xuất CSV
-        ├── tab_sound.py                 # Tab 3: Phòng Thu Âm Thanh & Giờ im lặng
-        ├── tab_settings.py              # Tab 4: Cài đặt Telegram, Watchdog, DB
-        └── tab_help.py                  # Tab 5: Hướng dẫn & Lệnh Telegram
+        ├── tab_logs.py                  # Tab 3: Nhật ký kỹ thuật & công cụ test nhanh
+        ├── tab_sound.py                 # Tab 4: Âm thanh, lịch phát loa & giờ im lặng
+        ├── tab_settings.py              # Tab 5: Cài đặt nâng cao & phân quyền Telegram
+        └── tab_help.py                  # Tab 6: Hướng dẫn & Lệnh Telegram
 ```
 
 ## 🚀 Cách chạy

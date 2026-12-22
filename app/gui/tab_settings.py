@@ -3,10 +3,16 @@
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.config_manager import DEFAULT_DATA_FOLDER
 from app.monitor_server import MonitorController
+
+ROLE_KEY_TO_LABEL = {
+    "notify_only": "Chỉ nhận tin",
+    "viewer": "Nhận tin + xem ds/p/tk",
+}
+ROLE_LABEL_TO_KEY = {v: k for k, v in ROLE_KEY_TO_LABEL.items()}
 
 
 class SettingsTab(ttk.Frame):
@@ -40,6 +46,7 @@ class SettingsTab(ttk.Frame):
         self._bind_mousewheel(self.canvas)
 
         self._vars: Dict[str, Any] = {}
+        self._viewers: List[Dict[str, Any]] = []
         self._token_hidden = True
         self._build_ui()
         self.load_from_config()
@@ -110,6 +117,68 @@ class SettingsTab(ttk.Frame):
         ttk.Checkbutton(r_msg, text="Hiện Mã BN", variable=self._vars["msg_show_code"]).pack(side="left", padx=(0, 12))
         ttk.Checkbutton(r_msg, text="Hiện Chẩn đoán", variable=self._vars["msg_show_diagnosis"]).pack(side="left", padx=(0, 12))
         ttk.Checkbutton(r_msg, text="Hiện Bác sĩ CĐ", variable=self._vars["msg_show_doctor"]).pack(side="left")
+
+        # 1b. Phân quyền nhiều người nhận Telegram phụ
+        vw_box = ttk.LabelFrame(self.inner, text="NGƯỜI NHẬN TELEGRAM PHỤ (PHÂN QUYỀN THẤP HƠN ADMIN)", padding=12)
+        vw_box.pack(fill="x", pady=(0, 10))
+
+        ttk.Label(
+            vw_box,
+            text="Chat ID ở khung trên là Admin (toàn quyền). Những người thêm bên dưới chỉ nhận tin hoặc chỉ xem danh sách, không thể tắt/bật bot hay chụp màn hình.",
+            style="Muted.TLabel",
+            wraplength=980,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 8))
+
+        table_wrap = ttk.Frame(vw_box, style="Card.TFrame")
+        table_wrap.pack(fill="x", pady=(0, 8))
+
+        v_cols = ("name", "chat_id", "role", "enabled")
+        self.viewer_tree = ttk.Treeview(table_wrap, columns=v_cols, show="headings", height=4, selectmode="browse")
+        self.viewer_tree.heading("name", text="Tên gợi nhớ")
+        self.viewer_tree.heading("chat_id", text="Chat ID")
+        self.viewer_tree.heading("role", text="Quyền hạn")
+        self.viewer_tree.heading("enabled", text="Trạng thái")
+
+        self.viewer_tree.column("name", width=230, anchor="w")
+        self.viewer_tree.column("chat_id", width=160, anchor="center")
+        self.viewer_tree.column("role", width=220, anchor="center")
+        self.viewer_tree.column("enabled", width=120, anchor="center")
+
+        v_vsb = ttk.Scrollbar(table_wrap, orient="vertical", command=self.viewer_tree.yview)
+        self.viewer_tree.configure(yscrollcommand=v_vsb.set)
+        self.viewer_tree.pack(side="left", fill="x", expand=True)
+        v_vsb.pack(side="right", fill="y")
+        self.viewer_tree.bind("<<TreeviewSelect>>", self._on_viewer_select)
+
+        v_form = ttk.Frame(vw_box, style="Card.TFrame")
+        v_form.pack(fill="x", pady=(0, 6))
+
+        self._viewer_name_var = tk.StringVar()
+        self._viewer_chat_id_var = tk.StringVar()
+        self._viewer_role_var = tk.StringVar(value=ROLE_KEY_TO_LABEL["viewer"])
+
+        ttk.Label(v_form, text="Tên:", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Entry(v_form, textvariable=self._viewer_name_var, width=20).pack(side="left", padx=(0, 12))
+
+        ttk.Label(v_form, text="Chat ID:", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Entry(v_form, textvariable=self._viewer_chat_id_var, width=16).pack(side="left", padx=(0, 12))
+
+        ttk.Label(v_form, text="Quyền:", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Combobox(
+            v_form,
+            textvariable=self._viewer_role_var,
+            values=list(ROLE_KEY_TO_LABEL.values()),
+            state="readonly",
+            width=22,
+        ).pack(side="left")
+
+        v_btns = ttk.Frame(vw_box, style="Card.TFrame")
+        v_btns.pack(fill="x")
+        ttk.Button(v_btns, text="Thêm / Cập nhật", style="Success.TButton", command=self._add_or_update_viewer).pack(side="left", padx=(0, 8))
+        ttk.Button(v_btns, text="Bật / Tắt", command=self._toggle_viewer_enabled).pack(side="left", padx=(0, 8))
+        ttk.Button(v_btns, text="Gửi tin thử", command=self._test_selected_viewer).pack(side="left", padx=(0, 8))
+        ttk.Button(v_btns, text="Xóa", style="Danger.TButton", command=self._remove_viewer).pack(side="right")
 
         # 2. Giám sát & Watchdog
         wd_box = ttk.LabelFrame(self.inner, text="🛰️ GIÁM SÁT CHROME, SERVER & TỪ KHÓA ƯU TIÊN", padding=12)
@@ -220,11 +289,121 @@ class SettingsTab(ttk.Frame):
 
         threading.Thread(target=_job, daemon=True).start()
 
+    def _refresh_viewers_tree(self) -> None:
+        self.viewer_tree.delete(*self.viewer_tree.get_children())
+        for idx, v in enumerate(self._viewers):
+            role_key = str(v.get("role", "notify_only"))
+            role_label = ROLE_KEY_TO_LABEL.get(role_key, ROLE_KEY_TO_LABEL["notify_only"])
+            status_label = "Đang bật" if v.get("enabled", True) else "Đang tắt"
+            self.viewer_tree.insert(
+                "",
+                "end",
+                iid=str(idx),
+                values=(v.get("name", ""), v.get("chat_id", ""), role_label, status_label),
+            )
+
+    def _on_viewer_select(self, _event=None) -> None:
+        sel = self.viewer_tree.selection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self._viewers):
+            v = self._viewers[idx]
+            self._viewer_name_var.set(str(v.get("name", "")))
+            self._viewer_chat_id_var.set(str(v.get("chat_id", "")))
+            role_key = str(v.get("role", "notify_only"))
+            self._viewer_role_var.set(ROLE_KEY_TO_LABEL.get(role_key, ROLE_KEY_TO_LABEL["notify_only"]))
+
+    def _add_or_update_viewer(self) -> None:
+        chat_id = self._viewer_chat_id_var.get().strip()
+        if not chat_id:
+            messagebox.showwarning("Thiếu Chat ID", "Vui lòng nhập Chat ID Telegram của người nhận.")
+            return
+        admin_id = self._vars["telegram_chat_id"].get().strip()
+        if admin_id and chat_id == admin_id:
+            messagebox.showinfo("Trùng Admin", "Chat ID này đã là tài khoản Admin (toàn quyền) ở trên.")
+            return
+        name = self._viewer_name_var.get().strip() or chat_id
+        role_key = ROLE_LABEL_TO_KEY.get(self._viewer_role_var.get(), "notify_only")
+
+        for v in self._viewers:
+            if str(v.get("chat_id", "")).strip() == chat_id:
+                v["name"] = name
+                v["role"] = role_key
+                self._refresh_viewers_tree()
+                self._viewer_name_var.set("")
+                self._viewer_chat_id_var.set("")
+                return
+
+        self._viewers.append({
+            "name": name,
+            "chat_id": chat_id,
+            "role": role_key,
+            "enabled": True,
+        })
+        self._refresh_viewers_tree()
+        self._viewer_name_var.set("")
+        self._viewer_chat_id_var.set("")
+
+    def _toggle_viewer_enabled(self) -> None:
+        sel = self.viewer_tree.selection()
+        if not sel:
+            messagebox.showinfo("Chưa chọn", "Hãy chọn 1 dòng người nhận trong bảng.")
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self._viewers):
+            self._viewers[idx]["enabled"] = not bool(self._viewers[idx].get("enabled", True))
+            self._refresh_viewers_tree()
+            self.viewer_tree.selection_set(str(idx))
+
+    def _remove_viewer(self) -> None:
+        sel = self.viewer_tree.selection()
+        if not sel:
+            messagebox.showinfo("Chưa chọn", "Hãy chọn 1 dòng người nhận để xóa.")
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self._viewers):
+            self._viewers.pop(idx)
+            self._refresh_viewers_tree()
+
+    def _test_selected_viewer(self) -> None:
+        sel = self.viewer_tree.selection()
+        if not sel:
+            messagebox.showinfo("Chưa chọn", "Hãy chọn 1 người nhận trong bảng để gửi tin thử.")
+            return
+        idx = int(sel[0])
+        if not (0 <= idx < len(self._viewers)):
+            return
+        viewer = dict(self._viewers[idx])
+        chat_id = str(viewer.get("chat_id", "")).strip()
+        role_label = ROLE_KEY_TO_LABEL.get(str(viewer.get("role", "notify_only")), "Chỉ nhận tin")
+        self.controller.config.update({
+            "telegram_bot_token": self._vars["telegram_bot_token"].get().strip(),
+        }, save_now=False)
+
+        def _job():
+            ok = self.controller.telegram.send_message(
+                f"✅ <b>KẾT NỐI THÀNH CÔNG!</b>\n"
+                f"Bạn đã được thêm vào danh sách nhận thông báo <b>Ping Siêu Âm 4D</b>.\n"
+                f"🔐 Quyền hạn: <b>{role_label}</b>",
+                force=True,
+                recipient_chat_id=chat_id,
+            )
+            if ok:
+                self.controller.log(f"✔ Đã gửi tin thử tới {viewer.get('name')} ({chat_id}).", "SUCCESS")
+            else:
+                self.controller.log(f"✖ Gửi tin thử thất bại tới {viewer.get('name')} ({chat_id}).", "ERROR")
+
+        threading.Thread(target=_job, daemon=True).start()
+
     def load_from_config(self) -> None:
         cfg = self.controller.config.get_all()
         for key, var in self._vars.items():
             if key in cfg:
                 var.set(cfg[key])
+        raw_viewers = cfg.get("telegram_viewers", [])
+        self._viewers = [dict(v) for v in raw_viewers] if isinstance(raw_viewers, list) else []
+        self._refresh_viewers_tree()
 
     def save_to_config(self) -> None:
         try:
@@ -233,6 +412,7 @@ class SettingsTab(ttk.Frame):
                 "telegram_enabled": bool(self._vars["telegram_enabled"].get()),
                 "telegram_bot_token": self._vars["telegram_bot_token"].get().strip(),
                 "telegram_chat_id": self._vars["telegram_chat_id"].get().strip(),
+                "telegram_viewers": list(self._viewers),
                 "telegram_send_delay_sec": max(0.5, float(self._vars["telegram_send_delay_sec"].get())),
                 "telegram_max_batch": max(1, int(self._vars["telegram_max_batch"].get())),
                 "screenshot_quality": max(10, min(95, int(self._vars["screenshot_quality"].get()))),

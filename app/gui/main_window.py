@@ -9,6 +9,7 @@ from app import __app_name__, __version__
 from app.config_manager import ConfigManager
 from app.gui.tab_dashboard import DashboardTab
 from app.gui.tab_help import HelpTab
+from app.gui.tab_logs import LogsTab
 from app.gui.tab_patients import PatientsTab
 from app.gui.tab_settings import SettingsTab
 from app.gui.tab_sound import SoundTab
@@ -60,6 +61,7 @@ class MainWindow:
 
         self.tab_dashboard = DashboardTab(self.notebook, self.controller, self.palette)
         self.tab_patients = PatientsTab(self.notebook, self.controller, self.palette)
+        self.tab_logs = LogsTab(self.notebook, self.controller, self.palette)
         self.tab_sound = SoundTab(self.notebook, self.controller, self.palette)
         self.tab_settings = SettingsTab(
             self.notebook,
@@ -70,10 +72,11 @@ class MainWindow:
         )
         self.tab_help = HelpTab(self.notebook, self.palette)
 
-        self.notebook.add(self.tab_dashboard, text="Tổng Quan")
+        self.notebook.add(self.tab_dashboard, text="Trang Chính")
         self.notebook.add(self.tab_patients, text="Bệnh Nhân")
+        self.notebook.add(self.tab_logs, text="Nhật Ký")
         self.notebook.add(self.tab_sound, text="Âm Thanh")
-        self.notebook.add(self.tab_settings, text="Cài Đặt")
+        self.notebook.add(self.tab_settings, text="Cài Đặt Nâng Cao")
         self.notebook.add(self.tab_help, text="Hướng Dẫn")
 
     def _build_top_header(self, parent) -> None:
@@ -170,7 +173,7 @@ class MainWindow:
                 ev = self.controller.event_queue.get_nowait()
                 ev_type = ev.get("type")
                 if ev_type == "log":
-                    self.tab_dashboard.append_log(ev["time"], ev["level"], ev["message"])
+                    self.tab_logs.append_log(ev["time"], ev["level"], ev["message"])
                 elif ev_type == "state":
                     need_state_refresh = True
                 elif ev_type == "patients":
@@ -182,6 +185,7 @@ class MainWindow:
         if need_state_refresh:
             self._refresh_header_and_kpis()
         if need_patients_refresh:
+            self.tab_dashboard.refresh_patients()
             self.tab_patients.refresh_table()
 
         self.root.after(150, self._poll_events)
@@ -195,21 +199,20 @@ class MainWindow:
         stats = self.controller.db.get_today_stats()
         p = self.palette
 
-        # Cập nhật badge Chrome
-        port = snap["server_port"]
+        # Cập nhật badge kết nối ngắn gọn, thân thiện
         if snap["chrome_status"] == "connected":
             self.lbl_chrome_badge.configure(
-                text=f"🟢 Chrome kết nối tốt  •  Cổng {port}  •  Quét cuối: {snap['elapsed_sec']}s trước",
+                text=f"● Đang theo dõi trang siêu âm  •  Quét cuối: {snap['elapsed_sec']}s trước",
                 fg=p["success"],
             )
         elif snap["chrome_status"] == "waiting":
             self.lbl_chrome_badge.configure(
-                text=f"🟡 Đang chờ Chrome kết nối (cổng {port})...",
+                text="● Đang chờ Chrome mở trang phòng siêu âm...",
                 fg=p["warning"],
             )
         else:
             self.lbl_chrome_badge.configure(
-                text=f"🔴 MẤT KẾT NỐI CHROME ({snap['elapsed_sec']}s)  •  Cổng {port}",
+                text=f"● Mất kết nối trang siêu âm ({snap['elapsed_sec']}s)",
                 fg=p["danger"],
             )
 
@@ -228,7 +231,8 @@ class MainWindow:
         else:
             self.btn_stop_alarm.configure(text="TẮT LOA NGAY (OK)", bg=p["danger"])
 
-        self.tab_dashboard.refresh_kpis(snap, stats)
+        self.tab_dashboard.refresh_status(snap, stats)
+        self.tab_logs.refresh_status(snap)
 
     def _on_close(self) -> None:
         if self.config.get("confirm_on_close", True):

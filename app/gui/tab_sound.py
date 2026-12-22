@@ -42,8 +42,44 @@ class SoundTab(ttk.Frame):
         widget.bind("<Leave>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
 
     def _build_ui(self) -> None:
+        # 0. Lịch phát loa theo khung giờ (phù hợp ca trực đêm)
+        sched_box = ttk.LabelFrame(self.inner, text="LỊCH PHÁT LOA (TRỰC ĐÊM / KHUNG GIỜ CHỈ ĐỊNH)", padding=12)
+        sched_box.pack(fill="x", pady=(0, 10))
+
+        self._vars["sound_schedule_mode"] = tk.StringVar(value="always")
+        self._vars["sound_active_start"] = tk.StringVar(value="22:00")
+        self._vars["sound_active_end"] = tk.StringVar(value="06:30")
+
+        s1 = ttk.Frame(sched_box, style="Card.TFrame")
+        s1.pack(fill="x", pady=(0, 4))
+        ttk.Radiobutton(
+            s1,
+            text="Phát loa cả ngày (có thể kết hợp khung giờ im lặng bên dưới)",
+            variable=self._vars["sound_schedule_mode"],
+            value="always",
+        ).pack(side="left")
+
+        s2 = ttk.Frame(sched_box, style="Card.TFrame")
+        s2.pack(fill="x", pady=(2, 4))
+        ttk.Radiobutton(
+            s2,
+            text="Chỉ phát loa trong khung giờ:",
+            variable=self._vars["sound_schedule_mode"],
+            value="active_window",
+        ).pack(side="left", padx=(0, 12))
+        ttk.Label(s2, text="Từ (HH:MM):", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Entry(s2, textvariable=self._vars["sound_active_start"], width=8).pack(side="left", padx=(0, 12))
+        ttk.Label(s2, text="Đến (HH:MM):", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Entry(s2, textvariable=self._vars["sound_active_end"], width=8).pack(side="left")
+
+        ttk.Label(
+            sched_box,
+            text="Ví dụ: nhập 22:00 đến 06:30 để ban ngày không kêu ồn, nửa đêm có bệnh nhân sẽ báo loa chuẩn bị trước.",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(2, 0))
+
         # 1. Cài đặt âm thanh chung & Giọng nói TTS
-        gen_box = ttk.LabelFrame(self.inner, text="🎛️ CÀI ĐẶT ÂM THANH CHUNG & GIỌNG ĐỌC (TTS)", padding=12)
+        gen_box = ttk.LabelFrame(self.inner, text="CÀI ĐẶT ÂM THANH CHUNG & GIỌNG ĐỌC (TTS)", padding=12)
         gen_box.pack(fill="x", pady=(0, 10))
 
         row1 = ttk.Frame(gen_box, style="Card.TFrame")
@@ -265,6 +301,9 @@ class SoundTab(ttk.Frame):
     def load_from_config(self) -> None:
         cfg = self.controller.config.get_all()
         self._vars["sound_enabled"].set(bool(cfg.get("sound_enabled", True)))
+        self._vars["sound_schedule_mode"].set(str(cfg.get("sound_schedule_mode", "always")))
+        self._vars["sound_active_start"].set(str(cfg.get("sound_active_start", "22:00")))
+        self._vars["sound_active_end"].set(str(cfg.get("sound_active_end", "06:30")))
         self._vars["escalating_volume"].set(bool(cfg.get("escalating_volume", False)))
         self._vars["tts_enabled"].set(bool(cfg.get("tts_enabled", False)))
         self._vars["tts_rate"].set(int(cfg.get("tts_rate", 165)))
@@ -294,6 +333,9 @@ class SoundTab(ttk.Frame):
         try:
             updates = {
                 "sound_enabled": bool(self._vars["sound_enabled"].get()),
+                "sound_schedule_mode": str(self._vars["sound_schedule_mode"].get()),
+                "sound_active_start": self._vars["sound_active_start"].get().strip() or "22:00",
+                "sound_active_end": self._vars["sound_active_end"].get().strip() or "06:30",
                 "escalating_volume": bool(self._vars["escalating_volume"].get()),
                 "tts_enabled": bool(self._vars["tts_enabled"].get()),
                 "tts_rate": int(self._vars["tts_rate"].get()),

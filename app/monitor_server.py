@@ -207,8 +207,9 @@ class MonitorController:
         if not force:
             if not self.config.get("sound_enabled", True):
                 return False
-            if self.config.is_in_quiet_hours():
-                self.log("🌙 Đang trong khung giờ im lặng — bỏ qua phát loa.", "INFO")
+            allowed, reason = self.config.is_sound_allowed_now()
+            if not allowed:
+                self.log(f"🌙 {reason} — bỏ qua phát loa.", "INFO")
                 return False
 
         escalating = bool(self.config.get("escalating_volume", False))
@@ -488,7 +489,7 @@ class MonitorController:
                 prio_tag = " [ƯU TIÊN]" if is_prio else ""
                 self.log(f"  👉 ({idx+1}/{len(to_send)}) BN: {p.get('name')}{prio_tag} — {p.get('indication')}", "NEW_CASE")
                 msg = self.format_patient_telegram_msg(p, is_priority=is_prio)
-                success = self.telegram.send_message(msg)
+                success = self.telegram.send_message(msg, include_viewers=True)
                 if success:
                     self.log("     ✔ Gửi Telegram thành công!", "SUCCESS")
                     self.db.log_send("SUCCESS", p.get("patientCode", ""), p.get("name", ""))
@@ -588,11 +589,36 @@ class MonitorController:
                         )
                     self.notify_ui_refresh("state")
 
-    # ================== XỬ LÝ LỆNH TELEGRAM ==================
-    def handle_telegram_command(self, raw_text: str) -> None:
+    # ================== XỬ LÝ LỆNH TELEGRAM (CÓ PHÂN QUYỀN) ==================
+    def handle_telegram_command(
+        self,
+        raw_text: str,
+        sender_chat_id: str = "",
+        role: str = "admin",
+        sender_name: str = "Admin",
+    ) -> None:
         text = raw_text.strip().lower()
         parts = text.split()
         cmd = parts[0] if parts else ""
+        reply_to = sender_chat_id or None
+
+        def _reply(msg: str) -> None:
+            self.telegram.send_message(msg, force=True, recipient_chat_id=reply_to)
+
+        # Kiểm tra phân quyền cho tài khoản phụ
+        if role == "notify_only":
+            self.log(f"⛔ Chặn lệnh '{raw_text}' từ {sender_name} (chế độ chỉ nhận tin).", "WARNING")
+            _reply("⛔ <b>Tài khoản của bạn ở chế độ chỉ nhận thông báo</b>, không có quyền gửi lệnh.")
+            return
+
+        viewer_allowed = {"ds", "/ds", "list", "/list", "p", "ping", "/p", "/ping", "tk", "stats", "/tk", "/stats", "help", "?", "/help"}
+        if role == "viewer" and cmd not in viewer_allowed:
+            self.log(f"⛔ Chặn lệnh '{raw_text}' từ {sender_name} (chỉ có quyền xem).", "WARNING")
+            _reply(
+                "⛔ <b>Bạn không có quyền thực hiện lệnh này.</b>\n"
+                "Tài khoản của bạn chỉ dùng được: <b>ds</b>, <b>p</b>, <b>tk</b>, <b>help</b>."
+            )
+            return
 
         with self._state_lock:
             elapsed = int(time.time() - self.last_heartbeat_time)
@@ -603,6 +629,7 @@ class MonitorController:
         disconnect_timeout = max(15, int(self.config.get("chrome_disconnect_timeout_sec", 40)))
         wait_str = f"{p_count} ca" if p_count >= 0 else "Chưa có dữ liệu"
         mode_str = "🟢 ĐANG BẬT (ON)" if bot_on else "⏸ ĐANG TẠM DỪNG (OFF)"
+        who_tag = f" ({sender_name})" if role != "admin" else ""
 
         if cmd in ["ping", "p", "/ping", "/p"]:
             status_header = (
@@ -612,9 +639,13 @@ class MonitorController:
             )
             stats = self.db.get_today_stats()
             snooze_rem = self.sound.get_snooze_remaining_sec()
+            sound_allowed, schedule_msg = self.config.is_sound_allowed_now()
             sound_state = (
                 "🔇 Đang tắt tiếng (Mute)" if self.sound.is_manual_muted()
-                else (f"🌙 Snooze còn {snooze_rem // 60}p{snooze_rem % 60:02d}s" if snooze_rem > 0 else "🔊 Sẵn sàng")
+                else (
+                    f"🌙 Snooze còn {snooze_rem // 60}p{snooze_rem % 60:02d}s" if snooze_rem > 0
+                    else (f"🔊 {schedule_msg}" if sound_allowed else f"🌙 {schedule_msg}")
+                )
             )
             reply_msg = (
                 f"{status_header}\n"
@@ -625,8 +656,8 @@ class MonitorController:
                 f"👥 Đang chờ: <b>{wait_str}</b> | Hôm nay: <b>{stats['today_patients']} ca</b>\n"
                 f"⏰ Giờ PC: {self.get_now_full()}"
             )
-            self.log(f"📲 Nhận lệnh '{raw_text}' từ Telegram -> Đã phản hồi trạng thái.", "TELEGRAM")
-            self.telegram.send_message(reply_msg, force=True)
+            self.log(f"📲 Nhận lệnh '{raw_text}'{who_tag} -> Đã phản hồi trạng thái.", "TELEGRAM")
+            _reply(reply_msg)
 
         elif cmd in ["c", "camera", "/c", "/camera"]:
             caption_msg = (
@@ -634,60 +665,56 @@ class MonitorController:
                 f"👥 Đang chờ: <b>{wait_str}</b> (last {elapsed}s)\n"
                 f"⏰ Giờ PC: {self.get_now_full()}"
             )
-            self.log(f"📸 Nhận lệnh '{raw_text}' từ Telegram -> Đang chụp màn hình...", "TELEGRAM")
+            self.log(f"📸 Nhận lệnh '{raw_text}' -> Đang chụp màn hình...", "TELEGRAM")
             self.db.log_active("[CAMERA-COMMAND] Chup va gui anh man hinh tu Telegram.")
-            self.telegram.send_screenshot(caption_msg, force=True)
+            self.telegram.send_screenshot(caption_msg, force=True, recipient_chat_id=reply_to)
 
         elif cmd in ["loa", "/loa"]:
             dur = int(self.config.get("sound_test", {}).get("duration_sec", 5))
-            self.log(f"🔊 Nhận lệnh '{raw_text}' từ Telegram -> Test loa {dur}s...", "TELEGRAM")
+            self.log(f"🔊 Nhận lệnh '{raw_text}' -> Test loa {dur}s...", "TELEGRAM")
             self.db.log_active(f"[LOA-COMMAND] Phat am thanh kiem tra loa {dur}s tu Telegram.")
             self.trigger_sound_for_event("test", label="Test loa (Telegram)", force=True)
-            self.telegram.send_message(
+            _reply(
                 f"🔊 <b>ĐANG PHÁT ÂM THANH KIỂM TRA LOA ({dur}s)</b>\n"
-                f"⏰ Giờ PC: {self.get_now_full()}",
-                force=True,
+                f"⏰ Giờ PC: {self.get_now_full()}"
             )
 
         elif cmd in ["ok", "/ok"]:
             self.stop_all_alarms(notify_chrome=True, source="Telegram")
             self.db.log_active("[OK-COMMAND] Tat loa PC tu Telegram.")
-            self.telegram.send_message(
+            _reply(
                 f"🔕 <b>ĐÃ TẮT LOA PC (OK)</b>\n"
                 f"🛑 Loa đã ngưng kêu ngay lập tức.\n"
-                f"⏰ Giờ PC: {self.get_now_full()}",
-                force=True,
+                f"⏰ Giờ PC: {self.get_now_full()}"
             )
 
         elif cmd in ["off", "/off"]:
             self.set_bot_active(False, source="Telegram")
-            self.telegram.send_message(
+            _reply(
                 "⏸ <b>ĐÃ TẠM DỪNG THÔNG BÁO (OFF)</b>\n"
                 "🔕 Bot ngừng gửi tin và tắt loa PC (vẫn lưu ngầm DB).\n"
-                "👉 Nhắn <b>on</b> để bật lại.",
-                force=True,
+                "👉 Nhắn <b>on</b> để bật lại."
             )
 
         elif cmd in ["on", "/on"]:
             self.set_bot_active(True, source="Telegram")
-            self.telegram.send_message(
+            _reply(
                 f"▶️ <b>ĐÃ BẬT LẠI THÔNG BÁO (ON)</b>\n"
                 f"🔔 Hệ thống đã khôi phục báo ca mới.\n"
-                f"⏰ Giờ PC: {self.get_now_full()}",
-                force=True,
+                f"⏰ Giờ PC: {self.get_now_full()}"
             )
 
         elif cmd in ["mute", "/mute"]:
             self.sound.set_manual_mute(True)
             self.log("🔇 Đã TẮT LOA PC (Mute) từ Telegram (vẫn gửi tin nhắn).", "TELEGRAM")
-            self.telegram.send_message("🔇 <b>ĐÃ TẮT LOA PC (MUTE)</b>\nBạn vẫn sẽ nhận tin nhắn Telegram bình thường. Nhắn <b>unmute</b> để mở lại loa.", force=True)
+            _reply("🔇 <b>ĐÃ TẮT LOA PC (MUTE)</b>\nBạn vẫn sẽ nhận tin nhắn Telegram bình thường. Nhắn <b>unmute</b> để mở lại loa.")
             self.notify_ui_refresh("state")
 
         elif cmd in ["unmute", "/unmute"]:
             self.sound.set_manual_mute(False)
             self.sound.cancel_snooze()
             self.log("🔊 Đã MỞ LẠI LOA PC (Unmute) từ Telegram.", "TELEGRAM")
-            self.telegram.send_message("🔊 <b>ĐÃ MỞ LẠI LOA PC (UNMUTE)</b>", force=True)
+            _reply("🔊 <b>ĐÃ MỞ LẠI LOA PC (UNMUTE)</b>")
             self.notify_ui_refresh("state")
 
         elif cmd in ["snooze", "/snooze"]:
@@ -696,11 +723,11 @@ class MonitorController:
                 mins = max(1, min(240, int(parts[1])))
             self.sound.snooze(mins)
             self.log(f"🌙 Đã tạm tắt loa {mins} phút (Snooze) từ Telegram.", "TELEGRAM")
-            self.telegram.send_message(f"🌙 <b>ĐÃ TẠM TẮT LOA {mins} PHÚT</b>\nTin nhắn Telegram vẫn hoạt động bình thường.", force=True)
+            _reply(f"🌙 <b>ĐÃ TẠM TẮT LOA {mins} PHÚT</b>\nTin nhắn Telegram vẫn hoạt động bình thường.")
             self.notify_ui_refresh("state")
 
         elif cmd in ["ds", "/ds", "list", "/list"]:
-            self._handle_ds_command(raw_text)
+            self._handle_ds_command(raw_text, recipient_chat_id=reply_to, sender_name=sender_name if role != "admin" else "")
 
         elif cmd in ["stats", "tk", "/stats", "/tk"]:
             stats = self.db.get_today_stats()
@@ -716,37 +743,53 @@ class MonitorController:
                 for idx, r in enumerate(recent, 1):
                     t_short = str(r.get("created_at", ""))[11:16]
                     lines.append(f"{idx}. [{t_short}] <b>{r.get('name')}</b> — {r.get('indication', '')[:45]}")
-            self.log(f"📊 Nhận lệnh '{raw_text}' -> Đã gửi thống kê hôm nay.", "TELEGRAM")
-            self.telegram.send_message("\n".join(lines), force=True)
+            self.log(f"📊 Nhận lệnh '{raw_text}'{who_tag} -> Đã gửi thống kê hôm nay.", "TELEGRAM")
+            _reply("\n".join(lines))
 
         elif cmd in ["help", "?", "/help"]:
-            help_msg = (
-                "📖 <b>DANH SÁCH LỆNH ĐIỀU KHIỂN:</b>\n"
-                "• <b>p</b> / <b>ping</b> — Kiểm tra kết nối & trạng thái\n"
-                "• <b>ds</b> — Xem danh sách BN còn treo trên máy (tên, tuổi, chỉ định)\n"
-                "• <b>c</b> / <b>camera</b> — Chụp ảnh màn hình PC\n"
-                "• <b>ok</b> — Tắt loa cảnh báo ngay lập tức\n"
-                "• <b>loa</b> — Phát âm thanh kiểm tra loa PC\n"
-                "• <b>on</b> / <b>off</b> — Bật / Tạm dừng toàn bộ thông báo\n"
-                "• <b>mute</b> / <b>unmute</b> — Tắt / Mở riêng loa PC\n"
-                "• <b>snooze 15</b> — Tạm tắt loa 15 phút (tùy chọn số phút)\n"
-                "• <b>tk</b> / <b>stats</b> — Thống kê ca bệnh hôm nay"
-            )
-            self.telegram.send_message(help_msg, force=True)
+            if role == "viewer":
+                help_msg = (
+                    "📖 <b>DANH SÁCH LỆNH (QUYỀN XEM):</b>\n"
+                    "• <b>ds</b> — Xem danh sách BN còn treo trên máy\n"
+                    "• <b>p</b> / <b>ping</b> — Kiểm tra trạng thái máy\n"
+                    "• <b>tk</b> / <b>stats</b> — Thống kê ca bệnh hôm nay\n"
+                    "• <b>help</b> — Xem hướng dẫn lệnh"
+                )
+            else:
+                help_msg = (
+                    "📖 <b>DANH SÁCH LỆNH ĐIỀU KHIỂN (ADMIN):</b>\n"
+                    "• <b>p</b> / <b>ping</b> — Kiểm tra kết nối & trạng thái\n"
+                    "• <b>ds</b> — Xem danh sách BN còn treo trên máy (tên, tuổi, chỉ định)\n"
+                    "• <b>c</b> / <b>camera</b> — Chụp ảnh màn hình PC\n"
+                    "• <b>ok</b> — Tắt loa cảnh báo ngay lập tức\n"
+                    "• <b>loa</b> — Phát âm thanh kiểm tra loa PC\n"
+                    "• <b>on</b> / <b>off</b> — Bật / Tạm dừng toàn bộ thông báo\n"
+                    "• <b>mute</b> / <b>unmute</b> — Tắt / Mở riêng loa PC\n"
+                    "• <b>snooze 15</b> — Tạm tắt loa 15 phút (tùy chọn số phút)\n"
+                    "• <b>tk</b> / <b>stats</b> — Thống kê ca bệnh hôm nay"
+                )
+            _reply(help_msg)
 
-    def _handle_ds_command(self, raw_text: str) -> None:
+    def _handle_ds_command(
+        self,
+        raw_text: str,
+        recipient_chat_id: Optional[str] = None,
+        sender_name: str = "",
+    ) -> None:
         """Gửi danh sách ngắn gọn tất cả bệnh nhân còn treo trên máy (tên, tuổi, chỉ định)."""
         with self._state_lock:
             has_live = self.has_live_waiting_list
             live_list = list(self.current_waiting_patients)
+        who_tag = f" ({sender_name})" if sender_name else ""
 
         if has_live:
             if not live_list:
-                self.log(f"📋 Nhận lệnh '{raw_text}' -> Danh sách chờ trống.", "TELEGRAM")
+                self.log(f"📋 Nhận lệnh '{raw_text}'{who_tag} -> Danh sách chờ trống.", "TELEGRAM")
                 self.telegram.send_message(
                     f"✅ <b>Hiện tại không có bệnh nhân nào đang chờ trên máy.</b>\n"
                     f"⏰ Giờ PC: {self.get_now()}",
                     force=True,
+                    recipient_chat_id=recipient_chat_id,
                 )
                 return
 
@@ -759,14 +802,14 @@ class MonitorController:
                 ind = p.get("indication") or "Chưa rõ chỉ định"
                 item_lines.append(f"{idx}. <b>{name}</b>{age_str} — {ind}")
         else:
-            # Fallback khi script Tampermonkey cũ chưa gửi kèm danh sách chờ
             recent = self.db.get_patients(days=1, limit=20)
             if not recent:
-                self.log(f"📋 Nhận lệnh '{raw_text}' -> Chưa có danh sách chờ trực tiếp.", "TELEGRAM")
+                self.log(f"📋 Nhận lệnh '{raw_text}'{who_tag} -> Chưa có danh sách chờ trực tiếp.", "TELEGRAM")
                 self.telegram.send_message(
                     "ℹ️ Chưa nhận được danh sách chờ trực tiếp từ Chrome.\n"
                     "Hãy đảm bảo đã cập nhật script Tampermonkey mới nhất.",
                     force=True,
+                    recipient_chat_id=recipient_chat_id,
                 )
                 return
 
@@ -782,7 +825,7 @@ class MonitorController:
                 ind = p.get("indication") or "Chưa rõ chỉ định"
                 item_lines.append(f"{idx}. <b>{name}</b>{age_str} — {ind}")
 
-        self.log(f"📋 Nhận lệnh '{raw_text}' -> Đã gửi danh sách {len(item_lines)} ca.", "TELEGRAM")
+        self.log(f"📋 Nhận lệnh '{raw_text}'{who_tag} -> Đã gửi danh sách {len(item_lines)} ca.", "TELEGRAM")
         chunks: List[str] = []
         current = header
         for line in item_lines:
@@ -794,7 +837,7 @@ class MonitorController:
         chunks.append(current)
 
         for chunk in chunks:
-            self.telegram.send_message(chunk, force=True)
+            self.telegram.send_message(chunk, force=True, recipient_chat_id=recipient_chat_id)
 
     # ================== SNAPSHOT TRẠNG THÁI CHO GUI ==================
     def get_status_snapshot(self) -> Dict[str, Any]:
@@ -808,6 +851,8 @@ class MonitorController:
             else:
                 chrome_status = "connected"
 
+            sound_allowed, schedule_text = self.config.is_sound_allowed_now()
+
             return {
                 "chrome_status": chrome_status,
                 "elapsed_sec": elapsed,
@@ -820,5 +865,8 @@ class MonitorController:
                 "is_muted": self.sound.is_manual_muted(),
                 "snooze_remaining_sec": self.sound.get_snooze_remaining_sec(),
                 "in_quiet_hours": self.config.is_in_quiet_hours(),
+                "sound_enabled": bool(self.config.get("sound_enabled", True)),
+                "sound_allowed": sound_allowed,
+                "sound_schedule_text": schedule_text,
                 "server_port": self.running_port,
             }

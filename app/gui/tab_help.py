@@ -8,27 +8,33 @@ from typing import Dict
 HELP_TEXT = """
 HỆ THỐNG BÁO BỆNH NHÂN SIÊU ÂM 4D — HƯỚNG DẪN NHANH
 
-1. PHÍM TẮT TRÊN CỬA SỔ PHẦN MỀM
-   • Space hoặc Esc  : Tắt loa cảnh báo ngay lập tức.
-   • Double-click BN : Xem chi tiết bệnh nhân trong tab Bệnh Nhân.
+1. DÀNH CHO NGƯỜI TRỰC PHÒNG SIÊU ÂM (TRANG CHÍNH)
+   • Mở phần mềm lên và nhìn khung trạng thái lớn ở Trang Chính:
+     "PHẦN MỀM ĐANG HOẠT ĐỘNG TỐT" → có bệnh nhân mới máy sẽ tự báo loa.
+   • Khi loa kêu báo có bệnh nhân: nhấn nút đỏ "TẮT LOA NGAY" (hoặc phím Space / Esc).
+   • Cần hẹn giờ chỉ báo loa vào ban đêm (vd 22:00 – 06:30): vào tab Âm Thanh →
+     chọn "Chỉ phát loa trong khung giờ" rồi bấm Lưu.
 
-2. CÁC LỆNH ĐIỀU KHIỂN QUA TELEGRAM
-   • ds              : Xem danh sách ngắn gọn BN còn treo trên máy (tên, tuổi, chỉ định).
-   • p  / ping       : Kiểm tra kết nối Chrome, số ca đang chờ, số ca hôm nay & trạng thái loa.
-   • c  / camera     : Chụp ảnh màn hình máy tính gửi về điện thoại.
-   • ok              : Tắt loa cảnh báo ngay lập tức từ xa.
-   • loa             : Bật loa kêu thử để kiểm tra âm lượng.
-   • off             : Tạm dừng báo cáo thường xuyên (được lưu vào database.db).
-                       Khi khởi động lại ở trạng thái OFF, bot chỉ nhắn 1 tin báo đã chạy.
-   • on              : Bật lại thông báo (được lưu vào database.db).
-   • mute / unmute   : Tắt / mở riêng loa PC (vẫn nhận tin Telegram).
-   • snooze 15       : Tạm tắt loa PC trong 15 phút (có thể đổi số phút tùy ý).
+2. PHÂN QUYỀN TELEGRAM (TRONG TAB CÀI ĐẶT NÂNG CAO)
+   • Admin (Chat ID chính): toàn quyền gửi mọi lệnh bên dưới và chụp màn hình.
+   • Quyền "Nhận tin + xem ds/p/tk": chỉ nhận tin ca mới và xem ds, p, tk, help.
+   • Quyền "Chỉ nhận tin": chỉ nhận tin nhắn ca mới, không gửi lệnh được.
+
+3. CÁC LỆNH ĐIỀU KHIỂN QUA TELEGRAM
+   • ds              : Danh sách ngắn gọn BN còn treo trên máy (tên, tuổi, chỉ định).
+   • p  / ping       : Kiểm tra trạng thái máy, lượt quét & giờ phát loa.
    • tk / stats      : Thống kê tổng số ca hôm nay & 5 bệnh nhân gần nhất.
-   • help / ?        : Bot gửi lại danh sách lệnh ngay trên Telegram.
+   • ok              : (Admin) Tắt loa cảnh báo ngay từ xa.
+   • loa             : (Admin) Bật loa kêu thử để kiểm tra âm lượng.
+   • c  / camera     : (Admin) Chụp ảnh màn hình máy tính gửi về điện thoại.
+   • off / on        : (Admin) Tạm tắt / bật lại thông báo (lưu vào database.db).
+   • mute / unmute   : (Admin) Tắt / mở riêng loa PC (vẫn nhận tin Telegram).
+   • snooze 15       : (Admin) Tạm tắt loa PC trong 15 phút.
+   • help / ?        : Xem lại danh sách lệnh ngay trên Telegram.
 
-3. LƯU TRỮ DỮ LIỆU & CÀI ĐẶT
-   • Toàn bộ dữ liệu bệnh nhân, nhật ký và TẤT CẢ cài đặt (bao gồm trạng thái ON/OFF)
-     đều được lưu cục bộ trong database.db tại thư mục ping_sieu_am.
+4. LƯU TRỮ DỮ LIỆU & CÀI ĐẶT
+   • Toàn bộ bệnh nhân, nhật ký và TẤT CẢ cài đặt (kể cả trạng thái ON/OFF, lịch loa,
+     danh sách người nhận Telegram phụ) đều lưu trong database.db tại thư mục ping_sieu_am.
 """
 
 

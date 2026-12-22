@@ -1,4 +1,4 @@
-"""Dịch vụ giao tiếp Telegram Bot (gửi tin, chụp ảnh màn hình, lắng nghe lệnh điều khiển từ xa)."""
+"""Dịch vụ giao tiếp Telegram Bot (hỗ trợ nhiều người nhận phân quyền, gửi ảnh, nhận lệnh)."""
 
 import io
 import json
@@ -7,7 +7,7 @@ import threading
 import time
 import urllib.request
 import uuid
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PIL import ImageGrab
 
@@ -15,13 +15,13 @@ from app.config_manager import ConfigManager
 
 
 class TelegramService:
-    """Gửi thông báo, gửi ảnh chụp màn hình và nhận lệnh điều khiển qua Telegram."""
+    """Gửi thông báo tới Admin + danh sách người nhận phụ, chụp màn hình và lắng nghe lệnh có phân quyền."""
 
     def __init__(
         self,
         config: ConfigManager,
         logger: Optional[Callable[[str, str], None]] = None,
-        command_handler: Optional[Callable[[str], None]] = None,
+        command_handler: Optional[Callable[..., None]] = None,
     ):
         self.config = config
         self._logger = logger
@@ -34,23 +34,45 @@ class TelegramService:
         if self._logger:
             self._logger(msg, level)
 
-    def _get_credentials(self):
+    def _get_credentials(self) -> Tuple[str, str]:
         token = str(self.config.get("telegram_bot_token", "")).strip()
         chat_id = str(self.config.get("telegram_chat_id", "")).strip()
         return token, chat_id
 
-    def send_message(self, text: str, max_retries: int = 3, force: bool = False) -> bool:
-        """Gửi tin nhắn HTML tới Telegram. force=True bỏ qua cờ telegram_enabled (dùng khi bấm Test)."""
-        if not force and not self.config.get("telegram_enabled", True):
-            return False
-        if not force and self.config.is_in_quiet_hours() and self.config.get("quiet_mute_telegram", False):
-            return False
+    def _get_authorized_sender(self, incoming_chat_id: str) -> Optional[Tuple[str, str]]:
+        """Trả về (role, display_name) nếu chat_id được phép giao tiếp, ngược lại trả None."""
+        _, admin_chat_id = self._get_credentials()
+        if admin_chat_id and incoming_chat_id == admin_chat_id:
+            return "admin", "Admin"
 
-        token, chat_id = self._get_credentials()
-        if not token or not chat_id:
-            self._log("⚠️ Thiếu Telegram Bot Token hoặc Chat ID.", "WARNING")
-            return False
+        for viewer in self.config.get_telegram_viewers():
+            if not viewer.get("enabled", True):
+                continue
+            v_id = str(viewer.get("chat_id", "")).strip()
+            if v_id and v_id == incoming_chat_id:
+                role = str(viewer.get("role", "notify_only")).strip()
+                if role not in ("viewer", "notify_only"):
+                    role = "notify_only"
+                name = str(viewer.get("name", "")).strip() or v_id
+                return role, name
+        return None
 
+    def _get_broadcast_chat_ids(self, include_viewers: bool = False) -> List[str]:
+        """Danh sách chat_id cần nhận thông báo (loại trùng, giữ nguyên thứ tự)."""
+        _, admin_chat_id = self._get_credentials()
+        recipients: List[str] = []
+        if admin_chat_id:
+            recipients.append(admin_chat_id)
+        if include_viewers:
+            for viewer in self.config.get_telegram_viewers():
+                if not viewer.get("enabled", True):
+                    continue
+                v_id = str(viewer.get("chat_id", "")).strip()
+                if v_id and v_id not in recipients:
+                    recipients.append(v_id)
+        return recipients
+
+    def _send_single_message(self, token: str, chat_id: str, text: str, max_retries: int = 3) -> bool:
         url = f"https://api.telegram.org/bot{token}/sendMessage"
         payload = json.dumps({
             "chat_id": chat_id,
@@ -69,12 +91,61 @@ class TelegramService:
                 time.sleep(1)
         return False
 
-    def send_screenshot(self, caption: str = "", max_retries: int = 3, force: bool = False) -> bool:
-        """Chụp toàn màn hình và gửi qua Telegram với chất lượng JPEG tùy chỉnh."""
+    def send_message(
+        self,
+        text: str,
+        max_retries: int = 3,
+        force: bool = False,
+        recipient_chat_id: Optional[str] = None,
+        include_viewers: bool = False,
+    ) -> bool:
+        """
+        Gửi tin nhắn HTML tới Telegram.
+        - recipient_chat_id: gửi riêng tới 1 người (ví dụ trả lời lệnh hoặc test 1 người).
+        - include_viewers=True: phát tới cả Admin lẫn danh sách người nhận phụ đang bật.
+        - force=True: bỏ qua cờ telegram_enabled / quiet_mute_telegram.
+        """
+        if not force and not self.config.get("telegram_enabled", True):
+            return False
+        if not force and self.config.is_in_quiet_hours() and self.config.get("quiet_mute_telegram", False):
+            return False
+
+        token, _ = self._get_credentials()
+        if not token:
+            self._log("⚠️ Thiếu Telegram Bot Token.", "WARNING")
+            return False
+
+        if recipient_chat_id:
+            targets = [str(recipient_chat_id).strip()]
+        else:
+            targets = self._get_broadcast_chat_ids(include_viewers=include_viewers)
+
+        if not targets:
+            self._log("⚠️ Thiếu Telegram Chat ID.", "WARNING")
+            return False
+
+        any_ok = False
+        for target_id in targets:
+            ok = self._send_single_message(token, target_id, text, max_retries=max_retries)
+            if ok:
+                any_ok = True
+            else:
+                self._log(f"⚠️ Gửi Telegram thất bại tới Chat ID {target_id}.", "WARNING")
+        return any_ok
+
+    def send_screenshot(
+        self,
+        caption: str = "",
+        max_retries: int = 3,
+        force: bool = False,
+        recipient_chat_id: Optional[str] = None,
+    ) -> bool:
+        """Chụp toàn màn hình và gửi qua Telegram (chỉ gửi cho Admin hoặc chat_id chỉ định)."""
         if not force and not self.config.get("telegram_enabled", True):
             return False
 
-        token, chat_id = self._get_credentials()
+        token, admin_chat_id = self._get_credentials()
+        chat_id = str(recipient_chat_id).strip() if recipient_chat_id else admin_chat_id
         if not token or not chat_id:
             self._log("⚠️ Thiếu Telegram Bot Token hoặc Chat ID.", "WARNING")
             return False
@@ -89,7 +160,7 @@ class TelegramService:
             photo_bytes = buf.getvalue()
         except Exception as e:
             self._log(f"❌ Lỗi chụp màn hình: {e}", "ERROR")
-            self.send_message(f"❌ <b>LỖI CHỤP MÀN HÌNH:</b> {e}", force=force)
+            self.send_message(f"❌ <b>LỖI CHỤP MÀN HÌNH:</b> {e}", force=force, recipient_chat_id=chat_id)
             return False
 
         url = f"https://api.telegram.org/bot{token}/sendPhoto"
@@ -141,8 +212,7 @@ class TelegramService:
 
     def _poll_loop(self) -> None:
         last_update_id = 0
-        # Lấy update_id mới nhất để bỏ qua lệnh cũ trước khi mở app
-        token, chat_id = self._get_credentials()
+        token, _ = self._get_credentials()
         if token:
             try:
                 init_url = f"https://api.telegram.org/bot{token}/getUpdates?offset=-1&timeout=5"
@@ -156,8 +226,12 @@ class TelegramService:
                 pass
 
         while not self._stop_event.is_set():
-            token, chat_id = self._get_credentials()
-            if not token or not chat_id:
+            token, admin_chat_id = self._get_credentials()
+            has_any_recipient = bool(admin_chat_id) or any(
+                v.get("enabled", True) and str(v.get("chat_id", "")).strip()
+                for v in self.config.get_telegram_viewers()
+            )
+            if not token or not has_any_recipient:
                 time.sleep(5)
                 continue
             try:
@@ -168,13 +242,23 @@ class TelegramService:
                         for item in res_data.get("result", []):
                             last_update_id = item["update_id"]
                             msg_obj = item.get("message") or item.get("edited_message") or {}
-                            incoming_chat_id = str(msg_obj.get("chat", {}).get("id", ""))
+                            incoming_chat_id = str(msg_obj.get("chat", {}).get("id", "")).strip()
                             text = str(msg_obj.get("text", "")).strip()
-                            if incoming_chat_id == chat_id and text and self._command_handler:
-                                try:
-                                    self._command_handler(text)
-                                except Exception as e:
-                                    self._log(f"Lỗi xử lý lệnh Telegram '{text}': {e}", "ERROR")
+                            if not incoming_chat_id or not text or not self._command_handler:
+                                continue
+                            auth = self._get_authorized_sender(incoming_chat_id)
+                            if not auth:
+                                continue
+                            role, display_name = auth
+                            try:
+                                self._command_handler(
+                                    text,
+                                    sender_chat_id=incoming_chat_id,
+                                    role=role,
+                                    sender_name=display_name,
+                                )
+                            except Exception as e:
+                                self._log(f"Lỗi xử lý lệnh Telegram '{text}' từ {display_name}: {e}", "ERROR")
             except Exception:
                 if self._stop_event.wait(3):
                     break
