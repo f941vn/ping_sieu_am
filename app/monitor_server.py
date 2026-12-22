@@ -9,7 +9,9 @@ from typing import Any, Callable, Dict, List, Optional
 
 from app.config_manager import ConfigManager
 from app.database import DatabaseManager
+from app.machines import format_monitoring_summary, get_effective_app_title
 from app.sound_engine import SoundEngine
+from app.system_power import apply_power_state, reset_power_state
 from app.telegram_service import TelegramService
 
 
@@ -46,6 +48,13 @@ class MonitorController:
         self.startup_awaiting_chrome: bool = True
         self.startup_chrome_ready: bool = False
         self.startup_fail_alerted: bool = False
+        self._auto_exit_fired_date: str = ""
+        self._power_status_text: str = "Chế độ mặc định"
+
+        # Theo dõi ca bệnh đang kích hoạt chuông để tự tắt khi ca đã làm hoặc bị hủy
+        self._active_alarm_patients: Dict[str, str] = {}  # match_key -> tên BN
+        self._active_alarm_grace_until: float = 0.0
+        self._vanish_miss_count: int = 0
 
         # Server & Threads
         self._server: Optional[ThreadingHTTPServer] = None
@@ -82,6 +91,7 @@ class MonitorController:
 
         self._start_http_server()
         self.telegram.start_listener()
+        self.apply_system_power_settings()
 
         self._watchdog_thread = threading.Thread(target=self._connection_watchdog, daemon=True)
         self._watchdog_thread.start()
@@ -95,10 +105,43 @@ class MonitorController:
             "INFO",
         )
 
+    def apply_system_power_settings(self) -> None:
+        prevent_sleep = bool(self.config.get("prevent_sleep", True))
+        prevent_screen = bool(self.config.get("prevent_screen_off", False))
+        ok, msg = apply_power_state(prevent_sleep=prevent_sleep, prevent_screen_off=prevent_screen)
+        with self._state_lock:
+            self._power_status_text = msg
+        if ok:
+            self.log(f"⚡ Năng lượng máy tính: {msg}", "INFO")
+        else:
+            self.log(f"⚠️ {msg}", "WARNING")
+        self.notify_ui_refresh("state")
+
+    def should_auto_exit_now(self) -> bool:
+        """Kiểm tra đã đến giờ hẹn tự thoát hằng ngày chưa (chống thoát ngay khi vừa mở app)."""
+        if not bool(self.config.get("auto_exit_enabled", False)):
+            return False
+        target_hm = str(self.config.get("auto_exit_time", "07:00")).strip()
+        if not target_hm or ":" not in target_hm:
+            return False
+        now_hm = time.strftime("%H:%M")
+        today_str = time.strftime("%Y-%m-%d")
+        if now_hm != target_hm:
+            return False
+        # Tránh tự thoát ngay lập tức nếu người dùng vừa mở phần mềm đúng phút hẹn
+        if time.time() - self.startup_time < 65:
+            return False
+        with self._state_lock:
+            if self._auto_exit_fired_date == today_str:
+                return False
+            self._auto_exit_fired_date = today_str
+        return True
+
     def stop(self) -> None:
         self._stop_event.set()
         self.sound.stop()
         self.telegram.stop_listener()
+        reset_power_state()
         if self._server:
             try:
                 self._server.shutdown()
@@ -135,8 +178,14 @@ class MonitorController:
             def do_GET(self):
                 if self.path == "/status":
                     self._send_res(controller.get_status_snapshot())
+                elif self.path == "/machines":
+                    self._send_res({
+                        "status": "ok",
+                        "selected_machines": controller.config.get_selected_machines(),
+                        "auto_select_machines": bool(controller.config.get("auto_select_machines_in_chrome", True)),
+                    })
                 else:
-                    self._send_res({"status": "ok", "app": "Ping Sieu Am 4D v2.0"})
+                    self._send_res({"status": "ok", "app": "Ping Sieu Am / Phong Truc"})
 
             def do_POST(self):
                 try:
@@ -187,14 +236,27 @@ class MonitorController:
         self.notify_ui_refresh("state")
 
     def stop_all_alarms(self, notify_chrome: bool = True, source: str = "GUI") -> None:
-        if notify_chrome:
-            with self._state_lock:
+        with self._state_lock:
+            if notify_chrome:
                 self.force_stop_chrome_alarm = True
+            self._active_alarm_patients.clear()
+            self._vanish_miss_count = 0
         was_playing = self.sound.is_playing()
         self.sound.stop()
         if was_playing:
             self.log(f"🔕 Đã tắt loa cảnh báo ngay lập tức ({source}).", "SUCCESS")
         self.notify_ui_refresh("state")
+
+    @staticmethod
+    def _make_patient_match_key(p: Dict[str, Any]) -> str:
+        """Tạo khóa định danh ổn định để khớp ca bệnh giữa NEW_PATIENTS và HEARTBEAT."""
+        uk = str(p.get("uniqueKey", "")).replace("\n", " ").replace("\r", " ").strip()
+        if uk:
+            return uk
+        code = str(p.get("patientCode", p.get("patient_code", ""))).strip()
+        name = str(p.get("name", "")).strip()
+        ind = str(p.get("indication", "")).strip()[:40]
+        return f"{code}|{name}|{ind}".lower()
 
     def trigger_sound_for_event(
         self,
@@ -203,7 +265,11 @@ class MonitorController:
         tts_text: str = "",
         force: bool = False,
     ) -> bool:
-        """Phát âm thanh theo event_type ('new_case', 'warning', 'test')."""
+        """
+        Phát âm thanh theo event_type ('new_case', 'priority_case', 'warning', 'test').
+        - priority_case: dùng kiểu âm thanh khẩn cấp của sound_warning nhưng GIỮ tối thiểu
+          bằng thời lượng của sound_new_case (tránh lỗi ca thai/4D chỉ kêu 15 giây!).
+        """
         if not force:
             if not self.config.get("sound_enabled", True):
                 return False
@@ -228,8 +294,48 @@ class MonitorController:
                 tts_rate=tts_rate,
             )
 
-        profile_key = "sound_warning" if event_type == "warning" else "sound_new_case"
-        profile = self.config.get(profile_key, {})
+        new_case_profile = self.config.get("sound_new_case", {})
+        warning_profile = self.config.get("sound_warning", {})
+        alert_mode = str(self.config.get("sound_alert_mode", "continuous")).strip()
+        short_dur = float(max(1, int(self.config.get("sound_short_duration_sec", 5))))
+
+        if event_type in ("new_case", "priority_case"):
+            profile = warning_profile if event_type == "priority_case" else new_case_profile
+            if alert_mode == "short":
+                dur_override = short_dur
+            elif event_type == "priority_case":
+                keep_dur = bool(self.config.get("priority_keep_new_case_duration", True))
+                dur_override = (
+                    float(max(int(new_case_profile.get("duration_sec", 600)), int(warning_profile.get("duration_sec", 15))))
+                    if keep_dur else None
+                )
+            else:
+                dur_override = None
+
+            use_tts = tts_text if (self.config.get("tts_enabled", False) or force) else ""
+            default_label = "Ca ưu tiên" if event_type == "priority_case" else "Bệnh nhân mới"
+            return self.sound.trigger_profile(
+                profile=profile,
+                duration_override=dur_override,
+                escalating=escalating if alert_mode != "short" else False,
+                label=label or default_label,
+                force=force,
+                tts_text=use_tts,
+                tts_rate=tts_rate,
+            )
+
+        # Không cho cảnh báo ngắn (mất kết nối / logout) cắt ngang chuông bệnh nhân dài đang kêu
+        if event_type == "warning" and not force and self.sound.is_playing():
+            cur_rem = self.sound.get_alarm_remaining_sec()
+            warn_dur = int(warning_profile.get("duration_sec", 15))
+            if cur_rem > warn_dur:
+                self.log(
+                    f"ℹ️ Giữ nguyên chuông bệnh nhân đang kêu ({cur_rem}s còn lại), không cắt ngắn bởi cảnh báo {warn_dur}s.",
+                    "INFO",
+                )
+                return False
+
+        profile = warning_profile if event_type == "warning" else new_case_profile
         use_tts = tts_text if (self.config.get("tts_enabled", False) or force) else ""
         return self.sound.trigger_profile(
             profile=profile,
@@ -261,6 +367,9 @@ class MonitorController:
         code = str(p.get("patientCode", p.get("patient_code", ""))).strip()
 
         lines = []
+        prefix = str(self.config.get("msg_prefix", "")).strip()
+        if prefix:
+            lines.append(f"🏷 <b>{prefix}</b>")
         if is_priority:
             lines.append("🔥 <b>CA ƯU TIÊN / CẤP CỨU</b>")
         age_part = f" {age}t" if age else ""
@@ -347,20 +456,33 @@ class MonitorController:
             count = int(data.get("count", 0))
             if isinstance(data.get("patients"), list):
                 cleaned_waiting: List[Dict[str, Any]] = []
+                live_match_keys = set()
                 for item in data["patients"]:
                     if not isinstance(item, dict):
                         continue
-                    cleaned_waiting.append({
+                    cleaned_item = {
+                        "uniqueKey": str(item.get("uniqueKey", "")).replace("\n", " ").replace("\r", " ").strip(),
                         "name": str(item.get("name", "")).replace("\n", " ").replace("\r", " ").strip(),
                         "age": str(item.get("age", "")).replace("\n", " ").replace("\r", " ").strip(),
                         "indication": str(item.get("indication", "")).replace("\n", " ").replace("\r", " ").strip(),
                         "time": str(item.get("time", "")).replace("\n", " ").replace("\r", " ").strip(),
                         "patientCode": str(item.get("patientCode", "")).replace("\n", " ").replace("\r", " ").strip(),
-                    })
+                    }
+                    cleaned_waiting.append(cleaned_item)
+                    live_match_keys.add(self._make_patient_match_key(cleaned_item))
+                    fallback_k = f"{cleaned_item['patientCode']}|{cleaned_item['name']}|{cleaned_item['indication'][:40]}".lower()
+                    live_match_keys.add(fallback_k)
                 with self._state_lock:
                     self.current_waiting_patients = cleaned_waiting
                     self.has_live_waiting_list = True
                     count = len(cleaned_waiting)
+                self._check_ringing_patients_vanished(live_match_keys)
+            elif count == 0:
+                # Kể cả khi script Tampermonkey cũ không gửi kèm mảng 'patients',
+                # count == 0 chắc chắn không còn bệnh nhân nào treo trên máy -> phải dừng chuông!
+                with self._state_lock:
+                    self.current_waiting_patients = []
+                self._check_ringing_patients_vanished(set())
 
             self._notify_chrome_startup_ready(f"👥 Số ca chờ hiện tại: <b>{count} ca</b>")
 
@@ -377,7 +499,12 @@ class MonitorController:
                     self.last_patient_count = count
 
             self.notify_ui_refresh("state")
-            return {"status": "ok", "stop_sound": stop_sound_val}
+            return {
+                "status": "ok",
+                "stop_sound": stop_sound_val,
+                "selected_machines": self.config.get_selected_machines(),
+                "auto_select_machines": bool(self.config.get("auto_select_machines_in_chrome", True)),
+            }
 
         elif action == "NEW_PATIENTS":
             with self._state_lock:
@@ -451,7 +578,9 @@ class MonitorController:
             with self._state_lock:
                 self.last_heartbeat_time = time.time()
             self._notify_chrome_startup_ready()
-            self.sound.stop()
+            cur_label = self.sound.get_current_label()
+            if cur_label in ("RIS bị đăng xuất", "Chưa kết nối Chrome", "Mất kết nối Chrome"):
+                self.sound.stop()
             custom_msg = data.get("message", "✅ Đã đăng nhập lại và chọn máy Siêu âm màu 4D!")
             self.log(custom_msg.replace("<b>", "").replace("</b>", ""), "SUCCESS")
             self.db.log_active("[AUTO-LOGIN-SUCCESS] Da dang nhap lai va chon rieng may Sieu am mau 4D.")
@@ -466,14 +595,105 @@ class MonitorController:
 
         return {"status": "ok"}
 
+    def _check_ringing_patients_vanished(self, live_match_keys: set) -> None:
+        """Tự tắt chuông và phát tiếng 'bính boong' xác nhận nếu toàn bộ ca đang báo đã biến mất."""
+        if not bool(self.config.get("auto_stop_on_vanish", True)):
+            return
+
+        if not self.sound.is_playing():
+            with self._state_lock:
+                if self._active_alarm_patients:
+                    self._active_alarm_patients.clear()
+                    self._vanish_miss_count = 0
+            return
+
+        with self._state_lock:
+            if not self._active_alarm_patients:
+                return
+            if time.monotonic() < self._active_alarm_grace_until:
+                return
+
+            # Bỏ qua ca giả lập TEST_ (bấm nút Thử ca mới để nghe thử chuông)
+            real_alarm_patients = {
+                k: v for k, v in self._active_alarm_patients.items()
+                if not k.startswith("TEST_")
+            }
+            if not real_alarm_patients:
+                return
+
+            still_present = {
+                k: v for k, v in real_alarm_patients.items()
+                if (k in live_match_keys) or (v.get("fallback_key", "") in live_match_keys)
+            }
+            if still_present:
+                self._active_alarm_patients = still_present
+                self._vanish_miss_count = 0
+                return
+
+            self._vanish_miss_count += 1
+            confirm_needed = max(1, int(self.config.get("vanish_confirm_scans", 1)))
+            if self._vanish_miss_count < confirm_needed:
+                return
+
+            vanished_names = [info.get("name", "Bệnh nhân") for info in real_alarm_patients.values()]
+            self._active_alarm_patients.clear()
+            self._vanish_miss_count = 0
+            self.force_stop_chrome_alarm = True
+
+        names_str = ", ".join(vanished_names[:3])
+        if len(vanished_names) > 3:
+            names_str += f" (+{len(vanished_names) - 3} ca)"
+
+        self.sound.stop()
+        self.log(
+            f"🎵 Ca [{names_str}] đã rời khỏi danh sách chờ (đã làm hoặc bị hủy) — tự dừng chuông báo!",
+            "SUCCESS",
+        )
+        self.db.log_active(f"[VANISH-STOP] Ca {names_str} da roi danh sach cho, tu tat chuong.")
+
+        if bool(self.config.get("vanish_sound_enabled", True)):
+            vanish_profile = self.config.get("sound_vanish", {})
+            self.sound.play_once_profile(vanish_profile, label="Ca đã xong / bị hủy", force=True)
+
+        if bool(self.config.get("vanish_notify_telegram", False)):
+            threading.Thread(
+                target=self.telegram.send_message,
+                kwargs={
+                    "text": (
+                        f"ℹ️ <b>CA BỆNH ĐÃ RỜI DANH SÁCH CHỜ</b>\n"
+                        f"👤 {names_str}\n"
+                        f"🔕 Đã tự động tắt chuông (bác sĩ đang làm hoặc đã xóa chỉ định)."
+                    ),
+                    "include_viewers": True,
+                },
+                daemon=True,
+            ).start()
+
+        self.notify_ui_refresh("state")
+
     def _dispatch_new_patient_alerts(self, new_alerts: List[Dict[str, Any]]) -> None:
         has_priority = any(p.get("_priority") for p in new_alerts)
         first_p = new_alerts[0]
         tts_text = self._build_tts_text(first_p) if self.config.get("tts_enabled", False) else ""
 
-        event_type = "warning" if has_priority else "new_case"
+        event_type = "priority_case" if has_priority else "new_case"
         label = f"{'🔥 CA ƯU TIÊN' if has_priority else '🏥 Ca mới'}: {first_p.get('name', '')}"
-        self.trigger_sound_for_event(event_type, label=label, tts_text=tts_text)
+        started = self.trigger_sound_for_event(event_type, label=label, tts_text=tts_text)
+        if started:
+            with self._state_lock:
+                self._active_alarm_patients = {
+                    self._make_patient_match_key(p): {
+                        "name": str(p.get("name", "")).strip() or "Bệnh nhân",
+                        "fallback_key": (
+                            f"{str(p.get('patientCode', p.get('patient_code', ''))).strip()}|"
+                            f"{str(p.get('name', '')).strip()}|"
+                            f"{str(p.get('indication', '')).strip()[:40]}"
+                        ).lower(),
+                    }
+                    for p in new_alerts
+                }
+                self._active_alarm_grace_until = time.monotonic() + 2.0
+                self._vanish_miss_count = 0
 
         max_batch = max(1, int(self.config.get("telegram_max_batch", 5)))
         delay_sec = max(0.5, float(self.config.get("telegram_send_delay_sec", 3.0)))
@@ -651,7 +871,7 @@ class MonitorController:
                 f"{status_header}\n"
                 f"🔔 Chế độ báo tin: <b>{mode_str}</b>\n"
                 f"🔊 Loa PC: <b>{sound_state}</b>\n"
-                f"🖥 Máy: <b>Siêu âm màu 4D (Hôm nay)</b>\n"
+                f"🖥 Máy: <b>{format_monitoring_summary(self.config.get_selected_machines())}</b>\n"
                 f"🔄 Lượt quét: <b>#{scans:04d}</b> (cách đây {elapsed}s)\n"
                 f"👥 Đang chờ: <b>{wait_str}</b> | Hôm nay: <b>{stats['today_patients']} ca</b>\n"
                 f"⏰ Giờ PC: {self.get_now_full()}"
@@ -852,6 +1072,14 @@ class MonitorController:
                 chrome_status = "connected"
 
             sound_allowed, schedule_text = self.config.is_sound_allowed_now()
+            tg_allowed, tg_schedule_text = self.config.is_telegram_allowed_now()
+
+            selected_machines = self.config.get_selected_machines()
+            monitoring_summary = format_monitoring_summary(selected_machines)
+            effective_title = get_effective_app_title(
+                selected_machines,
+                str(self.config.get("app_title_custom", "")),
+            )
 
             return {
                 "chrome_status": chrome_status,
@@ -866,7 +1094,21 @@ class MonitorController:
                 "snooze_remaining_sec": self.sound.get_snooze_remaining_sec(),
                 "in_quiet_hours": self.config.is_in_quiet_hours(),
                 "sound_enabled": bool(self.config.get("sound_enabled", True)),
+                "sound_alert_mode": str(self.config.get("sound_alert_mode", "continuous")).strip(),
+                "sound_short_duration_sec": max(1, int(self.config.get("sound_short_duration_sec", 5))),
+                "tts_enabled": bool(self.config.get("tts_enabled", False)),
                 "sound_allowed": sound_allowed,
                 "sound_schedule_text": schedule_text,
+                "telegram_enabled": bool(self.config.get("telegram_enabled", True)),
+                "telegram_allowed": tg_allowed,
+                "telegram_schedule_text": tg_schedule_text,
+                "prevent_sleep": bool(self.config.get("prevent_sleep", True)),
+                "prevent_screen_off": bool(self.config.get("prevent_screen_off", False)),
+                "power_status_text": self._power_status_text,
+                "auto_exit_enabled": bool(self.config.get("auto_exit_enabled", False)),
+                "auto_exit_time": str(self.config.get("auto_exit_time", "07:00")).strip(),
+                "selected_machines": selected_machines,
+                "monitoring_summary": monitoring_summary,
+                "app_title_custom": effective_title,
                 "server_port": self.running_port,
             }

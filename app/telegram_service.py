@@ -107,8 +107,11 @@ class TelegramService:
         """
         if not force and not self.config.get("telegram_enabled", True):
             return False
-        if not force and self.config.is_in_quiet_hours() and self.config.get("quiet_mute_telegram", False):
-            return False
+        if not force:
+            tg_allowed, tg_reason = self.config.is_telegram_allowed_now()
+            if not tg_allowed:
+                self._log(f"🌙 {tg_reason} — bỏ qua gửi tin Telegram.", "INFO")
+                return False
 
         token, _ = self._get_credentials()
         if not token:

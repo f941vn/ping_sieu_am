@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Dict, List
 
+from app.gui.widgets import RoundedButton
 from app.monitor_server import MonitorController
 
 
@@ -46,8 +47,17 @@ class PatientsTab(ttk.Frame):
         search_entry.bind("<Return>", lambda _e: self.refresh_table())
         search_entry.bind("<KeyRelease>", lambda _e: self.refresh_table())
 
-        ttk.Button(bar, text="🔄 Làm mới", command=self.refresh_table).pack(side="left", padx=4)
-        ttk.Button(bar, text="📥 Xuất CSV (Excel)", style="Accent.TButton", command=self._export_csv).pack(side="right")
+        RoundedButton(
+            bar, text="Làm mới", command=self.refresh_table,
+            bg_color=self.palette["surface"], hover_color=self.palette["surface_alt"], fg_color=self.palette["fg"],
+            border_color=self.palette["border"], border_width=1, parent_bg=self.palette["bg"],
+            width=130, height=38, radius=11, font=("Segoe UI", 10, "bold"),
+        ).pack(side="left", padx=4)
+        RoundedButton(
+            bar, text="Xuất Excel (CSV)", command=self._export_csv,
+            bg_color=self.palette["accent"], hover_color=self.palette["accent_hover"], fg_color="#ffffff",
+            parent_bg=self.palette["bg"], width=165, height=38, radius=11, font=("Segoe UI", 10, "bold"),
+        ).pack(side="right")
 
     def _build_table(self) -> None:
         container = ttk.Frame(self)
@@ -83,15 +93,32 @@ class PatientsTab(ttk.Frame):
         self.tree.bind("<Double-1>", lambda _e: self._show_selected_detail())
 
     def _build_footer(self) -> None:
+        p = self.palette
         foot = ttk.Frame(self)
-        foot.pack(fill="x", pady=(8, 0))
+        foot.pack(fill="x", pady=(10, 0))
 
         self.lbl_count = ttk.Label(foot, text="Tổng: 0 bệnh nhân")
         self.lbl_count.pack(side="left")
 
-        ttk.Button(foot, text="👁 Xem chi tiết", command=self._show_selected_detail).pack(side="right", padx=(6, 0))
-        ttk.Button(foot, text="📨 Gửi lại Telegram", command=self._resend_selected).pack(side="right", padx=4)
-        ttk.Button(foot, text="🗣 Đọc tên trên loa", command=self._speak_selected).pack(side="right", padx=4)
+        btns = tk.Frame(foot, bg=p["bg"])
+        btns.pack(side="right")
+        RoundedButton(
+            btns, text="Đọc tên trên loa", command=self._speak_selected,
+            bg_color=p["surface"], hover_color=p["surface_alt"], fg_color=p["fg"],
+            border_color=p["border"], border_width=1, parent_bg=p["bg"],
+            width=165, height=38, radius=11, font=("Segoe UI", 10, "bold"),
+        ).pack(side="left", padx=(0, 8))
+        RoundedButton(
+            btns, text="Gửi lại Telegram", command=self._resend_selected,
+            bg_color=p["surface"], hover_color=p["surface_alt"], fg_color=p["fg"],
+            border_color=p["border"], border_width=1, parent_bg=p["bg"],
+            width=165, height=38, radius=11, font=("Segoe UI", 10, "bold"),
+        ).pack(side="left", padx=(0, 8))
+        RoundedButton(
+            btns, text="Xem chi tiết", command=self._show_selected_detail,
+            bg_color=p["accent"], hover_color=p["accent_hover"], fg_color="#ffffff",
+            parent_bg=p["bg"], width=165, height=38, radius=11, font=("Segoe UI", 10, "bold"),
+        ).pack(side="left")
 
     def _get_days_param(self):
         val = self.filter_days_var.get()

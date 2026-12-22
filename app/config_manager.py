@@ -7,6 +7,7 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.database import DatabaseManager
+from app.machines import DEFAULT_MACHINE_NAME
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATA_FOLDER = APP_DIR
@@ -17,9 +18,36 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "db_retention_days": 7,
     "server_host": "127.0.0.1",
     "server_port": 8989,
-    "theme": "dark",  # "dark" hoặc "light"
+    "theme": "light",  # "light" (mặc định sáng sạch) hoặc "dark"
+    "window_width": 1080,
+    "window_height": 720,
+    "window_title": "",      # Tiêu đề thanh cửa sổ (Windows title bar / taskbar). Để trống = mặc định theo app
+    "app_title_custom": "",  # Để trống = tự động đổi giữa "BÁO BỆNH NHÂN SIÊU ÂM 4D" và "BÁO BỆNH NHÂN PHÒNG TRỰC"
     "confirm_on_close": True,
     "always_on_top": False,
+    "start_minimized": False,
+
+    # --- Danh sách phòng / máy theo dõi (VRPACS-RIS) ---
+    "selected_machines": [DEFAULT_MACHINE_NAME],
+    "custom_machines": [],
+    "auto_select_machines_in_chrome": True,
+
+    # --- Chấm tròn nhấp nháy báo đang hoạt động (trên Header) ---
+    "blink_dot_enabled": True,
+    "blink_dot_color": "#ef4444",    # Màu đỏ dịu mắt
+    "blink_dot_size": 18,            # Đường kính (px): 8 - 40
+    "blink_dot_freq_hz": 0.8,        # Tần số (Hz - số nhịp/giây): 0.2 - 3.0
+    "blink_dot_style": "pulse",      # "pulse" (sáng mờ dịu) hoặc "blink" (bật tắt rõ)
+    "blink_dot_only_active": True,   # Chỉ nhấp nháy khi đang ON & kết nối tốt
+
+    # --- Quản lý máy tính & Tự động hóa ---
+    "prevent_sleep": True,          # Ngăn máy tính vào trạng thái ngủ (Sleep)
+    "prevent_screen_off": False,    # Ngăn tự động tắt màn hình
+    "auto_exit_enabled": False,     # Hẹn giờ tự thoát phần mềm hằng ngày
+    "auto_exit_time": "07:00",      # Giờ tự thoát (HH:MM)
+    "auto_exit_notify": True,       # Gửi tin Telegram trước khi tự thoát
+    "auto_exit_stop_alarm": True,   # Tắt loa trước khi tự thoát
+    "auto_start_windows": False,    # Tự khởi động cùng Windows
 
     # --- Trạng thái hoạt động (ON / OFF) ---
     "bot_active": True,
@@ -32,6 +60,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "telegram_send_delay_sec": 3.0,
     "telegram_max_batch": 5,
     "screenshot_quality": 45,
+    "msg_prefix": "",               # Tiền tố tùy chỉnh (vd: "[Phòng 4D]")
     "notify_on_startup": True,
     "notify_on_disconnect": True,
     "notify_on_logout": True,
@@ -49,6 +78,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
 
     # --- Âm thanh tổng ---
     "sound_enabled": True,
+    "sound_alert_mode": "continuous",  # "continuous" (liên tục) hoặc "short" (chỉ kêu vài giây)
+    "sound_short_duration_sec": 5,     # Số giây kêu khi chọn chế độ ngắn hạn trên Trang Chính
     "escalating_volume": False,
     "tts_enabled": False,
     "tts_template": "Có bệnh nhân mới: {name}, {age} tuổi, {indication}",
@@ -81,16 +112,51 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "duration_sec": 5,
     },
 
-    # --- Lịch phát loa theo khung giờ (đặc biệt hữu ích cho trực đêm) ---
-    "sound_schedule_mode": "always",  # "always" (cả ngày, trừ giờ im lặng) hoặc "active_window" (chỉ phát trong khung giờ chỉ định)
-    "sound_active_start": "22:00",
-    "sound_active_end": "06:30",
+    # --- Tự tắt chuông & phát tiếng xác nhận khi ca bệnh biến mất (đã làm / đã hủy chỉ định) ---
+    "auto_stop_on_vanish": True,
+    "vanish_sound_enabled": True,
+    "vanish_notify_telegram": False,
+    "vanish_confirm_scans": 1,
+    "sound_vanish": {
+        "style": "game_clear",
+        "duration_sec": 2,
+        "volume": 65,
+        "freq_hz": 784,
+        "beep_ms": 180,
+        "interval_ms": 300,
+        "custom_file": "",
+    },
 
-    # --- Khung giờ im lặng (Quiet Hours) ---
+    # --- Lịch phát loa theo nhiều khung giờ (buổi trưa, buổi tối, trực đêm...) ---
+    "sound_schedule_mode": "always",  # "always" (cả ngày, trừ giờ im lặng) hoặc "active_windows" (chỉ phát trong các khung giờ đã bật)
+    "sound_active_start": "22:00",    # Giữ tương thích cũ
+    "sound_active_end": "06:30",      # Giữ tương thích cũ
+    "sound_active_windows": [
+        {"enabled": True, "start": "11:30", "end": "13:30"},
+        {"enabled": True, "start": "22:00", "end": "06:30"},
+        {"enabled": False, "start": "17:30", "end": "22:00"},
+    ],
+
+    # --- Khung giờ im lặng (Quiet Hours — hỗ trợ 2 khung giờ độc lập) ---
     "quiet_hours_enabled": False,
     "quiet_start": "12:00",
     "quiet_end": "13:30",
+    "quiet_windows": [
+        {"enabled": True, "start": "12:00", "end": "13:30"},
+        {"enabled": False, "start": "22:00", "end": "06:00"},
+    ],
     "quiet_mute_telegram": False,  # False = chỉ tắt loa PC, True = tắt cả Telegram
+
+    # --- Lịch gửi tin nhắn Telegram theo nhiều khung giờ ---
+    "telegram_schedule_mode": "always",  # "always" hoặc "active_windows"
+    "telegram_active_windows": [
+        {"enabled": True, "start": "11:30", "end": "13:30"},
+        {"enabled": True, "start": "17:30", "end": "07:00"},
+        {"enabled": False, "start": "00:00", "end": "00:00"},
+    ],
+
+    # --- Ca ưu tiên luôn kêu tối thiểu bằng thời lượng Ca mới ---
+    "priority_keep_new_case_duration": True,
 }
 
 
@@ -224,40 +290,117 @@ class ConfigManager:
         except Exception:
             return False
 
+    @staticmethod
+    def _normalize_windows(raw: Any, fallback_start: str, fallback_end: str, count: int) -> List[Dict[str, Any]]:
+        result: List[Dict[str, Any]] = []
+        if isinstance(raw, list):
+            for item in raw[:count]:
+                if isinstance(item, dict):
+                    result.append({
+                        "enabled": bool(item.get("enabled", False)),
+                        "start": str(item.get("start", "00:00")).strip() or "00:00",
+                        "end": str(item.get("end", "00:00")).strip() or "00:00",
+                    })
+        while len(result) < count:
+            if len(result) == 0:
+                result.append({"enabled": True, "start": fallback_start, "end": fallback_end})
+            else:
+                result.append({"enabled": False, "start": "00:00", "end": "00:00"})
+        return result
+
+    @staticmethod
+    def _format_enabled_windows(windows: List[Dict[str, Any]]) -> str:
+        parts = [f"{w['start']}–{w['end']}" for w in windows if w.get("enabled", False)]
+        return ", ".join(parts)
+
     def is_in_quiet_hours(self, now_hm: str = "") -> bool:
-        """Kiểm tra thời điểm hiện tại (HH:MM) có nằm trong khung giờ im lặng không."""
+        """Kiểm tra thời điểm hiện tại (HH:MM) có nằm trong bất kỳ khung giờ im lặng nào đang bật không."""
         with self._lock:
             if not self._config.get("quiet_hours_enabled", False):
                 return False
-            start_str = str(self._config.get("quiet_start", "12:00")).strip()
-            end_str = str(self._config.get("quiet_end", "13:30")).strip()
+            wins = self._normalize_windows(
+                self._config.get("quiet_windows"),
+                str(self._config.get("quiet_start", "12:00")),
+                str(self._config.get("quiet_end", "13:30")),
+                2,
+            )
         if not now_hm:
             import time as _time
             now_hm = _time.strftime("%H:%M")
-        return self._is_time_in_window(now_hm, start_str, end_str)
+        return any(
+            w.get("enabled", False) and self._is_time_in_window(now_hm, w["start"], w["end"])
+            for w in wins
+        )
 
     def is_sound_allowed_now(self, now_hm: str = "") -> Tuple[bool, str]:
-        """Kiểm tra hiện tại có được phép phát loa không theo chế độ lịch loa & giờ im lặng."""
+        """Kiểm tra hiện tại có được phép phát loa không theo các khung giờ chỉ định & giờ im lặng."""
         if not now_hm:
             import time as _time
             now_hm = _time.strftime("%H:%M")
         with self._lock:
             mode = str(self._config.get("sound_schedule_mode", "always")).strip()
-            active_start = str(self._config.get("sound_active_start", "22:00")).strip()
-            active_end = str(self._config.get("sound_active_end", "06:30")).strip()
+            active_wins = self._normalize_windows(
+                self._config.get("sound_active_windows"),
+                str(self._config.get("sound_active_start", "22:00")),
+                str(self._config.get("sound_active_end", "06:30")),
+                3,
+            )
             quiet_on = bool(self._config.get("quiet_hours_enabled", False))
-            quiet_start = str(self._config.get("quiet_start", "12:00")).strip()
-            quiet_end = str(self._config.get("quiet_end", "13:30")).strip()
+            quiet_wins = self._normalize_windows(
+                self._config.get("quiet_windows"),
+                str(self._config.get("quiet_start", "12:00")),
+                str(self._config.get("quiet_end", "13:30")),
+                2,
+            )
 
-        if mode == "active_window":
-            if self._is_time_in_window(now_hm, active_start, active_end):
-                return True, f"Trong giờ báo loa ({active_start} – {active_end})"
-            return False, f"Ngoài giờ báo loa ({active_start} – {active_end})"
+        # Hỗ trợ cả tên mode cũ "active_window" lẫn mới "active_windows"
+        if mode in ("active_window", "active_windows"):
+            enabled_wins = [w for w in active_wins if w.get("enabled", False)]
+            if not enabled_wins:
+                return False, "Chưa bật khung giờ báo loa nào"
+            summary = self._format_enabled_windows(enabled_wins)
+            for w in enabled_wins:
+                if self._is_time_in_window(now_hm, w["start"], w["end"]):
+                    return True, f"Trong giờ báo loa ({w['start']}–{w['end']})"
+            return False, f"Ngoài giờ báo loa ({summary})"
 
-        if quiet_on and self._is_time_in_window(now_hm, quiet_start, quiet_end):
-            return False, f"Đang giờ im lặng ({quiet_start} – {quiet_end})"
+        if quiet_on:
+            enabled_quiet = [w for w in quiet_wins if w.get("enabled", False)]
+            for w in enabled_quiet:
+                if self._is_time_in_window(now_hm, w["start"], w["end"]):
+                    return False, f"Đang giờ im lặng ({w['start']}–{w['end']})"
 
         return True, "Sẵn sàng báo loa"
+
+    def is_telegram_allowed_now(self, now_hm: str = "") -> Tuple[bool, str]:
+        """Kiểm tra hiện tại có được phép gửi tin nhắn Telegram tự động không."""
+        if not now_hm:
+            import time as _time
+            now_hm = _time.strftime("%H:%M")
+        with self._lock:
+            mode = str(self._config.get("telegram_schedule_mode", "always")).strip()
+            tg_wins = self._normalize_windows(
+                self._config.get("telegram_active_windows"),
+                "11:30",
+                "13:30",
+                3,
+            )
+            quiet_mute_tg = bool(self._config.get("quiet_mute_telegram", False))
+
+        if quiet_mute_tg and self.is_in_quiet_hours(now_hm):
+            return False, "Đang trong khung giờ im lặng"
+
+        if mode in ("active_window", "active_windows"):
+            enabled_wins = [w for w in tg_wins if w.get("enabled", False)]
+            if not enabled_wins:
+                return False, "Chưa bật khung giờ gửi Telegram nào"
+            summary = self._format_enabled_windows(enabled_wins)
+            for w in enabled_wins:
+                if self._is_time_in_window(now_hm, w["start"], w["end"]):
+                    return True, f"Trong giờ gửi Telegram ({w['start']}–{w['end']})"
+            return False, f"Ngoài giờ gửi Telegram ({summary})"
+
+        return True, "Gửi Telegram cả ngày"
 
     def get_telegram_viewers(self) -> List[Dict[str, Any]]:
         """Trả về danh sách người nhận Telegram phụ đã cấu hình."""
@@ -266,3 +409,11 @@ class ConfigManager:
             if not isinstance(raw, list):
                 return []
             return copy.deepcopy(raw)
+
+    def get_selected_machines(self) -> List[str]:
+        """Trả về danh sách tên máy đầy đủ đang được chọn theo dõi."""
+        with self._lock:
+            raw = self._config.get("selected_machines", [DEFAULT_MACHINE_NAME])
+            if not isinstance(raw, list):
+                return [DEFAULT_MACHINE_NAME]
+            return [str(x).strip() for x in raw if str(x).strip()]

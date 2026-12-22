@@ -1,9 +1,10 @@
-"""Cửa sổ chính Tkinter cho ứng dụng Ping Siêu Âm 4D."""
+"""Cửa sổ chính Tkinter cho ứng dụng Ping Siêu Âm 4D (giao diện sáng, nút bo tròn cân đối)."""
 
 import queue
+import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
-from typing import Dict
+from typing import Dict, List, Tuple
 
 from app import __app_name__, __version__
 from app.config_manager import ConfigManager
@@ -14,143 +15,294 @@ from app.gui.tab_patients import PatientsTab
 from app.gui.tab_settings import SettingsTab
 from app.gui.tab_sound import SoundTab
 from app.gui.theme import apply_ttk_theme
+from app.gui.widgets import BlinkingDot, RoundedButton, RoundedCard
 from app.monitor_server import MonitorController
 
 
 class MainWindow:
-    """Cửa sổ chính quản lý Header trạng thái, các Tab chức năng và vòng lặp cập nhật UI."""
+    """Cửa sổ chính quản lý Header bo tròn, thanh Tab đều nhau, các trang chức năng & hẹn tự thoát."""
 
     def __init__(self, config: ConfigManager, controller: MonitorController):
         self.config = config
         self.controller = controller
         self._flash_toggle = False
-        self._last_state_refresh = 0
+        self._active_tab_key = "dashboard"
+        self._nav_buttons: Dict[str, RoundedButton] = {}
+        self._tabs: Dict[str, ttk.Frame] = {}
 
         self.root = tk.Tk()
-        self.root.title(f"{__app_name__} v{__version__}")
-        self.root.geometry("1160x760")
-        self.root.minsize(940, 640)
+        self._apply_window_title()
+        self._apply_window_geometry()
+        self.root.minsize(920, 660)
         self.root.attributes("-topmost", bool(self.config.get("always_on_top", False)))
 
         self.palette: Dict[str, str] = {}
         self.container = None
 
-        self._build_interface(self.config.get("theme", "dark"))
+        self._build_interface(self.config.get("theme", "light"))
         self._bind_shortcuts()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        # Khởi động server, watchdog & Telegram listener
+        if bool(self.config.get("start_minimized", False)):
+            self.root.iconify()
+
+        # Khởi động server, watchdog, power state & Telegram listener
         self.controller.start()
+        self._refresh_header_and_kpis()
 
         # Vòng lặp xử lý sự kiện từ các luồng nền
         self.root.after(150, self._poll_events)
         self.root.after(1000, self._periodic_status_tick)
 
+    def _apply_window_title(self) -> None:
+        custom_wt = str(self.config.get("window_title", "")).strip()
+        if custom_wt:
+            self.root.title(custom_wt)
+        else:
+            self.root.title(f"{__app_name__} v{__version__}")
+
+    def _apply_window_geometry(self) -> None:
+        scr_w = self.root.winfo_screenwidth()
+        scr_h = self.root.winfo_screenheight()
+        cfg_w = max(920, int(self.config.get("window_width", 1080)))
+        cfg_h = max(660, int(self.config.get("window_height", 720)))
+        win_w = min(cfg_w, max(920, scr_w - 40))
+        win_h = min(cfg_h, max(660, scr_h - 60))
+        pos_x = max(0, (scr_w - win_w) // 2)
+        pos_y = max(0, (scr_h - win_h) // 2 - 10)
+        self.root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+
     def _build_interface(self, theme_name: str) -> None:
         self.palette = apply_ttk_theme(self.root, theme_name)
+        p = self.palette
+
         if self.container is not None:
             self.container.destroy()
 
-        self.container = ttk.Frame(self.root)
+        self.container = tk.Frame(self.root, bg=p["bg"])
         self.container.pack(fill="both", expand=True)
 
         self._build_top_header(self.container)
+        self._build_nav_bar(self.container)
 
-        self.notebook = ttk.Notebook(self.container)
-        self.notebook.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.content_area = tk.Frame(self.container, bg=p["bg"])
+        self.content_area.pack(fill="both", expand=True, padx=16, pady=(0, 14))
 
-        self.tab_dashboard = DashboardTab(self.notebook, self.controller, self.palette)
-        self.tab_patients = PatientsTab(self.notebook, self.controller, self.palette)
-        self.tab_logs = LogsTab(self.notebook, self.controller, self.palette)
-        self.tab_sound = SoundTab(self.notebook, self.controller, self.palette)
+        self.tab_dashboard = DashboardTab(self.content_area, self.controller, p)
+        self.tab_patients = PatientsTab(self.content_area, self.controller, p)
+        self.tab_logs = LogsTab(self.content_area, self.controller, p)
+        self.tab_sound = SoundTab(self.content_area, self.controller, p)
         self.tab_settings = SettingsTab(
-            self.notebook,
+            self.content_area,
             self.controller,
-            self.palette,
+            p,
             on_theme_change=self._switch_theme,
             on_topmost_change=lambda top: self.root.attributes("-topmost", bool(top)),
+            on_settings_saved=self._on_settings_saved,
         )
-        self.tab_help = HelpTab(self.notebook, self.palette)
+        self.tab_help = HelpTab(self.content_area, p)
 
-        self.notebook.add(self.tab_dashboard, text="Trang Chính")
-        self.notebook.add(self.tab_patients, text="Bệnh Nhân")
-        self.notebook.add(self.tab_logs, text="Nhật Ký")
-        self.notebook.add(self.tab_sound, text="Âm Thanh")
-        self.notebook.add(self.tab_settings, text="Cài Đặt Nâng Cao")
-        self.notebook.add(self.tab_help, text="Hướng Dẫn")
+        self._tabs = {
+            "dashboard": self.tab_dashboard,
+            "patients": self.tab_patients,
+            "logs": self.tab_logs,
+            "sound": self.tab_sound,
+            "settings": self.tab_settings,
+            "help": self.tab_help,
+        }
+        self._select_tab(self._active_tab_key)
 
     def _build_top_header(self, parent) -> None:
         p = self.palette
-        header = tk.Frame(
+        header_card = RoundedCard(
             parent,
-            bg=p["surface"],
-            highlightbackground=p["border"],
-            highlightthickness=1,
-            padx=18,
-            pady=14,
+            fill_color=p["surface"],
+            border_color=p["border"],
+            border_width=1,
+            outer_bg=p["bg"],
+            radius=18,
+            pad_x=20,
+            pad_y=12,
+            height=104,
         )
-        header.pack(fill="x", padx=10, pady=10)
+        header_card.pack(fill="x", padx=16, pady=(12, 10))
+        header = header_card.inner
 
-        # Trái: Tiêu đề & Badge kết nối Chrome
+        # Trái: Chấm tròn đỏ sát cạnh trái, thẳng hàng ngang với chữ tiêu đề
         left = tk.Frame(header, bg=p["surface"])
-        left.pack(side="left", fill="y")
+        left.pack(side="left", fill="y", anchor="w")
 
-        tk.Label(
-            left,
-            text=f"PING SIÊU ÂM 4D  v{__version__}",
+        title_row = tk.Frame(left, bg=p["surface"])
+        title_row.pack(anchor="w")
+
+        self.blink_dot = BlinkingDot(
+            title_row,
+            color=str(self.config.get("blink_dot_color", "#ef4444")),
+            size=int(self.config.get("blink_dot_size", 18)),
+            freq_hz=float(self.config.get("blink_dot_freq_hz", 0.8)),
+            style=str(self.config.get("blink_dot_style", "pulse")),
+            parent_bg=p["surface"],
+        )
+        if bool(self.config.get("blink_dot_enabled", True)):
+            self.blink_dot.pack(side="left", padx=(0, 12), anchor="center")
+
+        self.lbl_app_title = tk.Label(
+            title_row,
+            text="BÁO BỆNH NHÂN SIÊU ÂM 4D",
             bg=p["surface"],
-            fg=p["accent"],
-            font=("Segoe UI", 16, "bold"),
-        ).pack(anchor="w")
+            fg=p["fg"],
+            font=("Segoe UI", 20, "bold"),
+            anchor="w",
+        )
+        self.lbl_app_title.pack(side="left", anchor="center")
 
         self.lbl_chrome_badge = tk.Label(
             left,
-            text="Đang chờ kết nối Chrome (cổng 8989)...",
+            text="● Đang chờ Chrome mở trang phòng trực...",
             bg=p["surface"],
-            fg=p["warning"],
-            font=("Segoe UI", 11, "bold"),
+            fg=p["warning_text"],
+            font=("Segoe UI", 12, "bold"),
+            anchor="w",
         )
         self.lbl_chrome_badge.pack(anchor="w", pady=(4, 0))
 
-        # Phải: Nút TẮT LOA nổi bật & Nút Bật/Tắt Bot
+        # Phải: 2 nút bo tròn kích thước bằng hệt nhau, chữ to
         right = tk.Frame(header, bg=p["surface"])
-        right.pack(side="right")
+        right.pack(side="right", pady=6)
 
-        self.btn_stop_alarm = tk.Button(
-            right,
-            text="TẮT LOA NGAY (OK)",
-            bg=p["danger"],
-            fg="#ffffff",
-            activebackground=p["danger_dark"],
-            activeforeground="#ffffff",
-            font=("Segoe UI", 12, "bold"),
-            relief="flat",
-            padx=20,
-            pady=10,
-            cursor="hand2",
-            command=lambda: self.controller.stop_all_alarms(notify_chrome=True, source="Nút Tắt Loa"),
-        )
-        self.btn_stop_alarm.pack(side="right", padx=(12, 0))
-
-        self.btn_bot_toggle = tk.Button(
+        self.btn_bot_toggle = RoundedButton(
             right,
             text="ĐANG BẬT (ON)",
-            bg=p["success"],
-            fg="#ffffff",
-            activebackground="#15803d",
-            activeforeground="#ffffff",
-            font=("Segoe UI", 12, "bold"),
-            relief="flat",
-            padx=18,
-            pady=10,
-            cursor="hand2",
             command=self._toggle_bot_active,
+            bg_color=p["success"],
+            hover_color=p["success_hover"],
+            fg_color="#ffffff",
+            parent_bg=p["surface"],
+            width=195,
+            height=50,
+            radius=15,
+            font=("Segoe UI", 13, "bold"),
         )
-        self.btn_bot_toggle.pack(side="right")
+        self.btn_bot_toggle.pack(side="left", padx=(0, 12))
+
+        self.btn_stop_alarm = RoundedButton(
+            right,
+            text="TẮT LOA NGAY",
+            command=lambda: self.controller.stop_all_alarms(notify_chrome=True, source="Nút Tắt Loa"),
+            bg_color=p["danger"],
+            hover_color=p["danger_dark"],
+            fg_color="#ffffff",
+            parent_bg=p["surface"],
+            width=195,
+            height=50,
+            radius=15,
+            font=("Segoe UI", 13, "bold"),
+        )
+        self.btn_stop_alarm.pack(side="left")
+
+    def _build_nav_bar(self, parent) -> None:
+        p = self.palette
+        nav_card = RoundedCard(
+            parent,
+            fill_color=p["surface"],
+            border_color=p["border"],
+            border_width=1,
+            outer_bg=p["bg"],
+            radius=15,
+            pad_x=8,
+            pad_y=6,
+            height=56,
+        )
+        nav_card.pack(fill="x", padx=16, pady=(0, 10))
+        nav_inner = nav_card.inner
+
+        items: List[Tuple[str, str]] = [
+            ("dashboard", "Trang Chính"),
+            ("patients", "Bệnh Nhân"),
+            ("logs", "Nhật Ký"),
+            ("sound", "Âm Thanh"),
+            ("settings", "Cài Đặt"),
+            ("help", "Hướng Dẫn"),
+        ]
+        self._nav_buttons.clear()
+        for col, (key, label) in enumerate(items):
+            nav_inner.columnconfigure(col, weight=1, uniform="nav_equal")
+            btn = RoundedButton(
+                nav_inner,
+                text=label,
+                command=lambda k=key: self._select_tab(k),
+                bg_color=p["accent"] if key == self._active_tab_key else p["surface"],
+                hover_color=p["accent_hover"] if key == self._active_tab_key else p["surface_alt"],
+                fg_color="#ffffff" if key == self._active_tab_key else p["fg"],
+                parent_bg=p["surface"],
+                width=140,
+                height=44,
+                radius=12,
+                font=("Segoe UI", 12, "bold"),
+            )
+            btn.grid(row=0, column=col, sticky="ew", padx=4)
+            self._nav_buttons[key] = btn
+
+    def _select_tab(self, tab_key: str) -> None:
+        if tab_key not in self._tabs:
+            tab_key = "dashboard"
+        self._active_tab_key = tab_key
+        p = self.palette
+
+        for key, frame in self._tabs.items():
+            if key == tab_key:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+
+        for key, btn in self._nav_buttons.items():
+            if key == tab_key:
+                btn.set_style(bg_color=p["accent"], hover_color=p["accent_hover"], fg_color="#ffffff")
+            else:
+                btn.set_style(bg_color=p["surface"], hover_color=p["surface_alt"], fg_color=p["fg"])
+
+        # Đồng bộ lại khi chuyển vào tab cài đặt / âm thanh / trang chính
+        if tab_key == "dashboard":
+            self.tab_dashboard.sync_toggles_from_config()
+        elif tab_key == "sound":
+            self.tab_sound.load_from_config()
+            self.root.after_idle(lambda: self.tab_sound.canvas.configure(scrollregion=self.tab_sound.canvas.bbox("all")))
+            self.tab_sound.canvas.yview_moveto(0)
+        elif tab_key == "settings":
+            self.tab_settings.load_from_config()
+            self.root.after_idle(lambda: self.tab_settings.canvas.configure(scrollregion=self.tab_settings.canvas.bbox("all")))
+            self.tab_settings.canvas.yview_moveto(0)
+
+    def _on_settings_saved(self) -> None:
+        self._apply_window_title()
+        self._apply_window_geometry()
+        snap = self.controller.get_status_snapshot()
+        self.lbl_app_title.configure(text=snap["app_title_custom"])
+        self._sync_blink_dot(snap)
+        self.tab_dashboard.sync_toggles_from_config()
+        self._refresh_header_and_kpis()
+
+    def _sync_blink_dot(self, snap: Dict) -> None:
+        enabled = bool(self.config.get("blink_dot_enabled", True))
+        if enabled:
+            if not self.blink_dot.winfo_ismapped():
+                self.blink_dot.pack(side="left", padx=(0, 12), anchor="center", before=self.lbl_app_title)
+            only_active = bool(self.config.get("blink_dot_only_active", True))
+            should_blink = (snap["is_bot_active"] and snap["chrome_status"] == "connected") if only_active else True
+            self.blink_dot.configure_dot(
+                color=str(self.config.get("blink_dot_color", "#ef4444")),
+                size=int(self.config.get("blink_dot_size", 18)),
+                freq_hz=float(self.config.get("blink_dot_freq_hz", 0.8)),
+                style=str(self.config.get("blink_dot_style", "pulse")),
+                active=should_blink,
+                parent_bg=self.palette["surface"],
+            )
+        else:
+            if self.blink_dot.winfo_ismapped():
+                self.blink_dot.pack_forget()
 
     def _bind_shortcuts(self) -> None:
         def _stop_shortcut(event):
-            # Không cướp phím Space khi đang gõ trong ô nhập liệu
             if event.keysym == "space" and isinstance(event.widget, (tk.Entry, ttk.Entry, tk.Text, ttk.Spinbox)):
                 return
             self.controller.stop_all_alarms(notify_chrome=True, source="Phím tắt")
@@ -185,60 +337,92 @@ class MainWindow:
         if need_state_refresh:
             self._refresh_header_and_kpis()
         if need_patients_refresh:
-            self.tab_dashboard.refresh_patients()
             self.tab_patients.refresh_table()
 
         self.root.after(150, self._poll_events)
 
     def _periodic_status_tick(self) -> None:
+        if self.controller.should_auto_exit_now():
+            self._perform_auto_exit()
+            return
         self._refresh_header_and_kpis()
         self.root.after(1000, self._periodic_status_tick)
 
+    def _perform_auto_exit(self) -> None:
+        exit_time = str(self.config.get("auto_exit_time", "07:00")).strip()
+        if bool(self.config.get("auto_exit_stop_alarm", True)):
+            self.controller.sound.stop()
+        self.controller.log(f"⏰ Đã đến giờ hẹn ({exit_time}) — tự động thoát phần mềm.", "INFO")
+        if bool(self.config.get("auto_exit_notify", True)):
+            threading.Thread(
+                target=self.controller.telegram.send_message,
+                kwargs={
+                    "text": f"⏰ <b>PHẦN MỀM ĐÃ TỰ ĐỘNG THOÁT</b>\nTheo lịch hẹn hằng ngày lúc <b>{exit_time}</b>.",
+                    "force": True,
+                },
+                daemon=True,
+            ).start()
+        self.root.after(600, self._force_close_now)
+
+    def _force_close_now(self) -> None:
+        self.controller.stop()
+        self.root.destroy()
+
     def _refresh_header_and_kpis(self) -> None:
         snap = self.controller.get_status_snapshot()
-        stats = self.controller.db.get_today_stats()
         p = self.palette
 
-        # Cập nhật badge kết nối ngắn gọn, thân thiện
+        # Cập nhật tiêu đề thông minh (chỉ configure khi nội dung thực sự đổi)
+        eff_title = snap["app_title_custom"]
+        if self.lbl_app_title.cget("text") != eff_title:
+            self.lbl_app_title.configure(text=eff_title)
+        mon_summary = snap.get("monitoring_summary", "Chưa chọn máy theo dõi")
+
         if snap["chrome_status"] == "connected":
-            self.lbl_chrome_badge.configure(
-                text=f"● Đang theo dõi trang siêu âm  •  Quét cuối: {snap['elapsed_sec']}s trước",
-                fg=p["success"],
-            )
+            badge_txt = f"● Đang theo dõi: {mon_summary}  •  Quét cuối: {snap['elapsed_sec']}s trước"
+            badge_fg = p["success_text"]
         elif snap["chrome_status"] == "waiting":
-            self.lbl_chrome_badge.configure(
-                text="● Đang chờ Chrome mở trang phòng siêu âm...",
-                fg=p["warning"],
-            )
+            badge_txt = f"● Chờ kết nối Chrome ({mon_summary})"
+            badge_fg = p["warning_text"]
         else:
-            self.lbl_chrome_badge.configure(
-                text=f"● Mất kết nối trang siêu âm ({snap['elapsed_sec']}s)",
-                fg=p["danger"],
-            )
+            badge_txt = f"● Mất kết nối ({snap['elapsed_sec']}s)  •  {mon_summary}"
+            badge_fg = p["danger_text"]
 
-        # Cập nhật nút ON/OFF
+        if self.lbl_chrome_badge.cget("text") != badge_txt or self.lbl_chrome_badge.cget("fg") != badge_fg:
+            self.lbl_chrome_badge.configure(text=badge_txt, fg=badge_fg)
+
         if snap["is_bot_active"]:
-            self.btn_bot_toggle.configure(text="ĐANG BẬT (ON)", bg=p["success"])
+            self.btn_bot_toggle.set_style(
+                text="ĐANG BẬT (ON)",
+                bg_color=p["success"],
+                hover_color=p["success_hover"],
+            )
         else:
-            self.btn_bot_toggle.configure(text="ĐANG TẮT (OFF)", bg=p["warning"])
+            self.btn_bot_toggle.set_style(
+                text="ĐANG TẮT (OFF)",
+                bg_color=p["warning"],
+                hover_color=p["warning_hover"],
+            )
 
-        # Hiệu ứng nhấp nháy nút TẮT LOA khi chuông đang kêu
         if snap["is_alarm_playing"]:
             rem = snap["alarm_remaining_sec"]
             self._flash_toggle = not self._flash_toggle
             bg_col = p["warning"] if self._flash_toggle else p["danger"]
-            self.btn_stop_alarm.configure(text=f"TẮT LOA NGAY ({rem}s)", bg=bg_col)
+            hv_col = p["warning_hover"] if self._flash_toggle else p["danger_dark"]
+            self.btn_stop_alarm.set_style(text=f"TẮT LOA ({rem}s)", bg_color=bg_col, hover_color=hv_col)
         else:
-            self.btn_stop_alarm.configure(text="TẮT LOA NGAY (OK)", bg=p["danger"])
+            self.btn_stop_alarm.set_style(text="TẮT LOA NGAY", bg_color=p["danger"], hover_color=p["danger_dark"])
 
-        self.tab_dashboard.refresh_status(snap, stats)
+        self._sync_blink_dot(snap)
+        # Không truy vấn SQLite get_today_stats() mỗi giây trên luồng UI để giao diện luôn mượt 100%
+        self.tab_dashboard.refresh_status(snap)
         self.tab_logs.refresh_status(snap)
 
     def _on_close(self) -> None:
         if self.config.get("confirm_on_close", True):
             if not messagebox.askyesno(
                 "Xác nhận thoát",
-                "Đóng phần mềm sẽ ngừng nhận thông báo bệnh nhân siêu âm.\nBạn có chắc chắn muốn thoát không?",
+                "Đóng phần mềm sẽ ngừng báo bệnh nhân siêu âm.\nBạn có chắc chắn muốn thoát không?",
             ):
                 return
         self.controller.stop()

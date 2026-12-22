@@ -18,7 +18,7 @@
         SCAN_INTERVAL_SEC: 10,                 // Chu kỳ click "Hôm nay" & quét danh sách: 8 giây / lần
         LOGOUT_CHECK_SEC: 30,                 // Chu kỳ kiểm tra đăng nhập lại khi bị logout: 30 giây / lần
         WAIT_AFTER_LOGIN_MS: 5000,            // Chờ đúng 5 giây sau khi click nút Đăng nhập
-        TARGET_MACHINE: "Siêu âm màu 4D",     // Tên máy cần chọn
+        TARGET_MACHINE: "Siêu âm màu 4D",     // Tên máy mặc định khi chưa đồng bộ từ phần mềm Python
         FILTER_BUTTON_TEXT: "Hôm nay",        // Nút cần click mỗi 8 giây
         LOCAL_SERVER_URL: "http://127.0.0.1:8989",
 
@@ -46,6 +46,40 @@
     let isInitialSeeded = false;
     let audioCtx = null;
     let activeAlarmTimer = null;
+    // Danh sách máy đang theo dõi (tự động đồng bộ từ phần mềm Python qua HEARTBEAT)
+    let syncedTargetMachines = [CONFIG.TARGET_MACHINE];
+    let autoSelectMachines = true;
+    let lastMachineSyncKey = syncedTargetMachines.join("||").toLowerCase();
+
+    function applyServerMachineConfig(res) {
+        if (!res) return;
+        if (typeof res.auto_select_machines === "boolean") {
+            autoSelectMachines = res.auto_select_machines;
+        }
+        if (Array.isArray(res.selected_machines) && res.selected_machines.length > 0) {
+            const cleaned = res.selected_machines
+                .map(x => String(x || "").trim())
+                .filter(Boolean);
+            const newKey = cleaned.join("||").toLowerCase();
+            if (cleaned.length > 0 && newKey !== lastMachineSyncKey) {
+                syncedTargetMachines = cleaned;
+                lastMachineSyncKey = newKey;
+                // Khi đổi phòng máy trong Cài Đặt Python -> quét lại toàn bộ (SQLite phía Python chống báo trùng)
+                knownLocalKeys.clear();
+                isInitialSeeded = false;
+                console.log("[Master] Đồng bộ danh sách máy mới:", syncedTargetMachines);
+            }
+        }
+    }
+
+    function isTargetMachineName(name) {
+        const low = String(name || "").trim().toLowerCase();
+        if (!low) return false;
+        return syncedTargetMachines.some(t => {
+            const tl = String(t || "").trim().toLowerCase();
+            return tl && (low === tl || low.includes(tl) || tl.includes(low));
+        });
+    }
 
     const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -207,74 +241,80 @@
         }
     }
 
-    // ================== 4. CHỌN MÁY SIÊU ÂM MÀU 4D ==================
+    // ================== 4. CHỌN MỘT HOẶC NHIỀU MÁY THEO CÀI ĐẶT PYTHON ==================
     async function select4DMachineSmart(sendNotify = false) {
         const fileItems = Array.from(document.querySelectorAll('#vr-treeview-left .ant-dropdown-trigger.file'));
         if (fileItems.length === 0) return false;
 
-        let targetItem = null;
-        let targetName = "";
-        let otherCheckedItems = [];
+        if (!autoSelectMachines) {
+            return true;
+        }
+
+        const matchedItems = [];
+        const matchedNames = [];
+        const otherCheckedItems = [];
 
         for (const item of fileItems) {
             const textDiv = item.querySelector('div.text');
             const name = textDiv ? textDiv.textContent.trim() : "";
-
-            if (name.includes(CONFIG.TARGET_MACHINE)) {
-                targetItem = item;
-                targetName = name;
+            if (isTargetMachineName(name)) {
+                matchedItems.push(item);
+                matchedNames.push(name);
             } else if (isMachineChecked(item)) {
                 otherCheckedItems.push(item);
             }
         }
 
-        if (!targetItem) return false;
+        if (matchedItems.length === 0) return false;
 
-        if (isMachineChecked(targetItem) && otherCheckedItems.length === 0) {
+        const allTargetsChecked = matchedItems.every(item => isMachineChecked(item));
+        if (allTargetsChecked && otherCheckedItems.length === 0) {
             if (sendNotify) {
                 const countEl = document.querySelector('#patientWaitingCounter');
                 const count = countEl ? countEl.textContent.trim() : "?";
                 postToLocalServer({
                     action: "AUTO_LOGIN_SUCCESS",
-                    message: `✅ <b>ĐĂNG NHẬP LẠI THÀNH CÔNG!</b>\n🖥 Đã chọn riêng máy: <b>${targetName}</b>\n👥 Số ca chờ: <b>${count} ca</b>`
+                    message: `✅ <b>ĐĂNG NHẬP LẠI THÀNH CÔNG!</b>\n🖥 Đã chọn máy: <b>${matchedNames.join(", ")}</b>\n👥 Số ca chờ: <b>${count} ca</b>`
                 });
             }
             return true;
         }
 
-        const targetTextDiv = targetItem.querySelector('div.text');
-        if (targetTextDiv) {
-            realClick(targetTextDiv);
-            await sleep(600);
+        // Bỏ tích các máy không nằm trong danh sách theo dõi
+        for (const otherItem of otherCheckedItems) {
+            toggleAntCheckbox(otherItem);
+            await sleep(140);
         }
+        if (otherCheckedItems.length > 0) await sleep(250);
 
-        const remainingOthers = fileItems.filter(item => !item.textContent.includes(CONFIG.TARGET_MACHINE) && isMachineChecked(item));
-        if (remainingOthers.length > 0) {
-            for (const otherItem of remainingOthers) {
-                toggleAntCheckbox(otherItem);
-                await sleep(100);
+        // Tích tất cả các máy được chọn theo dõi
+        for (const tItem of matchedItems) {
+            if (!isMachineChecked(tItem)) {
+                toggleAntCheckbox(tItem);
+                await sleep(180);
             }
-            await sleep(300);
         }
+        await sleep(300);
 
-        if (!isMachineChecked(targetItem)) {
-            toggleAntCheckbox(targetItem);
-            await sleep(300);
-        }
-
-        const finalOthers = fileItems.filter(item => !item.textContent.includes(CONFIG.TARGET_MACHINE) && isMachineChecked(item));
-        const isOnly4D = isMachineChecked(targetItem) && finalOthers.length === 0;
+        // Kiểm tra lại kết quả cuối cùng
+        const finalAllTargets = matchedItems.every(item => isMachineChecked(item));
+        const finalOthers = fileItems.filter(item => {
+            const textDiv = item.querySelector('div.text');
+            const name = textDiv ? textDiv.textContent.trim() : "";
+            return !isTargetMachineName(name) && isMachineChecked(item);
+        });
+        const ok = finalAllTargets && finalOthers.length === 0;
 
         if (sendNotify) {
             const countEl = document.querySelector('#patientWaitingCounter');
             const count = countEl ? countEl.textContent.trim() : "?";
             postToLocalServer({
                 action: "AUTO_LOGIN_SUCCESS",
-                message: `✅ <b>ĐĂNG NHẬP LẠI THÀNH CÔNG!</b>\n🖥 Đã chọn máy: <b>${targetName}</b>\n👥 Số ca chờ: <b>${count} ca</b>`
+                message: `✅ <b>ĐĂNG NHẬP LẠI THÀNH CÔNG!</b>\n🖥 Đã chọn máy: <b>${matchedNames.join(", ")}</b>\n👥 Số ca chờ: <b>${count} ca</b>`
             });
         }
 
-        return isOnly4D;
+        return ok;
     }
 
     // ================== 5. CLICK NÚT "HÔM NAY" ==================
@@ -378,11 +418,12 @@
 
         const rows = document.querySelectorAll("#tableWaiting tbody tr.custom-table-row");
         if (!rows || rows.length === 0) {
-            // ĐÓN NHẬN PHẢN HỒI stop_sound TỪ PYTHON MỖI 10 GIÂY
+            // ĐÓN NHẬN PHẢN HỒI stop_sound & selected_machines TỪ PYTHON MỖI 10 GIÂY
             postToLocalServer({ action: "HEARTBEAT", count: 0, patients: [] }, function(res) {
                 if (res && res.stop_sound) {
                     stopAlarmBip();
                 }
+                applyServerMachineConfig(res);
             });
             if (allowSendNewCases) isInitialSeeded = true;
             return;
@@ -413,6 +454,7 @@
 
         // ĐÓN NHẬN PHẢN HỒI stop_sound TỪ PYTHON MỖI 10 GIÂY (kèm danh sách chờ cho lệnh 'ds')
         const waitingSummary = currentPatients.map(p => ({
+            uniqueKey: p.uniqueKey,
             name: p.name,
             age: p.age,
             indication: p.indication,
@@ -423,6 +465,7 @@
             if (res && res.stop_sound) {
                 stopAlarmBip();
             }
+            applyServerMachineConfig(res);
         });
 
         if (allowSendNewCases && newlyDetected.length > 0) {
@@ -547,9 +590,25 @@
         };
     }
 
+    function fetchInitialMachines(done) {
+        GM_xmlhttpRequest({
+            method: "GET",
+            url: `${CONFIG.LOCAL_SERVER_URL}/machines`,
+            timeout: 2500,
+            onload: function(res) {
+                try { applyServerMachineConfig(JSON.parse(res.responseText)); } catch (e) {}
+                if (done) done();
+            },
+            onerror: function() { if (done) done(); },
+            ontimeout: function() { if (done) done(); }
+        });
+    }
+
     setTimeout(() => {
-        masterCycle();
-        startWorkerTimer(masterCycle, CONFIG.SCAN_INTERVAL_SEC * 1000);
-    }, 2500);
+        fetchInitialMachines(() => {
+            masterCycle();
+            startWorkerTimer(masterCycle, CONFIG.SCAN_INTERVAL_SEC * 1000);
+        });
+    }, 1500);
 
 })();

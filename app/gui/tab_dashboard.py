@@ -1,288 +1,420 @@
-"""Tab 1: Trang Chính tối giản & thân thiện cho phòng trực (trạng thái dễ hiểu, số liệu & danh sách BN hôm nay)."""
+"""Tab 1: Trang Chính tối giản, chữ to, 3 công tắc đồng màu (Telegram / Loa liên tục / Loa ngắn N giây + Đọc tên)."""
 
 import tkinter as tk
-from tkinter import messagebox, ttk
-from typing import Any, Dict, List
+from tkinter import ttk
+from typing import Any, Dict
 
+from app.gui.widgets import RoundedCard, ToggleSwitch
 from app.monitor_server import MonitorController
 
 
 class DashboardTab(ttk.Frame):
-    """Màn hình chính tối giản: báo rõ phần mềm đang hoạt động và danh sách bệnh nhân quét được."""
+    """Màn hình chính siêu gọn, thống nhất màu sắc công tắc và hiển thị rõ trạng thái đọc tên tiếng Việt."""
 
     def __init__(self, parent, controller: MonitorController, palette: Dict[str, str]):
-        super().__init__(parent, padding=14)
+        super().__init__(parent)
         self.controller = controller
         self.palette = palette
-        self._rows_cache: Dict[str, Dict[str, Any]] = {}
+
+        self.tg_enabled_var = tk.BooleanVar(value=bool(self.controller.config.get("telegram_enabled", True)))
+        snd_on = bool(self.controller.config.get("sound_enabled", True))
+        mode = str(self.controller.config.get("sound_alert_mode", "continuous")).strip()
+        self.snd_cont_var = tk.BooleanVar(value=(snd_on and mode != "short"))
+        self.snd_short_var = tk.BooleanVar(value=(snd_on and mode == "short"))
+
+        self._last_banner_key = None
+        self._last_hints = (None, None, None, None)
 
         self._build_status_banner()
-        self._build_kpi_row()
-        self._build_today_patients()
-        self.refresh_patients()
+        self._build_simple_toggles()
+        self.sync_toggles_from_config()
 
     def _build_status_banner(self) -> None:
         p = self.palette
-        self.banner = tk.Frame(
+        self.banner_card = RoundedCard(
             self,
-            bg=p["surface"],
-            highlightbackground=p["success"],
-            highlightthickness=2,
-            padx=20,
-            pady=16,
+            fill_color=p["warning_soft"],
+            border_color=p["warning"],
+            border_width=2,
+            outer_bg=p["bg"],
+            radius=20,
+            pad_x=28,
+            pad_y=14,
+            height=150,
         )
-        self.banner.pack(fill="x", pady=(0, 14))
+        self.banner_card.pack(fill="both", expand=True, pady=(2, 12))
+        inner = self.banner_card.inner
+
+        left = tk.Frame(inner, bg=p["warning_soft"])
+        left.pack(side="left", fill="x", expand=True, padx=(0, 22), anchor="center")
+        self._banner_left = left
 
         self.lbl_banner_title = tk.Label(
-            self.banner,
-            text="ĐANG CHỜ KẾT NỐI TRANG SIÊU ÂM...",
-            bg=p["surface"],
-            fg=p["warning"],
-            font=("Segoe UI", 16, "bold"),
+            left,
+            text="Đang chờ kết nối trang siêu âm...",
+            bg=p["warning_soft"],
+            fg=p["warning_text"],
+            font=("Segoe UI", 22, "bold"),
             anchor="w",
         )
-        self.lbl_banner_title.pack(fill="x")
+        self.lbl_banner_title.pack(fill="x", pady=(0, 8))
 
         self.lbl_banner_sub = tk.Label(
-            self.banner,
-            text="Hãy mở Google Chrome và đăng nhập vào trang phòng siêu âm 4D.",
+            left,
+            text="Hãy mở Google Chrome và vào trang phòng siêu âm 4D.",
+            bg=p["warning_soft"],
+            fg=p["fg_muted"],
+            font=("Segoe UI", 13),
+            anchor="w",
+            wraplength=680,
+            justify="left",
+        )
+        self.lbl_banner_sub.pack(fill="x")
+
+        self.waiting_card = RoundedCard(
+            inner,
+            fill_color=p["surface"],
+            border_color=p["warning"],
+            border_width=2,
+            outer_bg=p["warning_soft"],
+            radius=16,
+            pad_x=22,
+            pad_y=12,
+            height=118,
+        )
+        self.waiting_card.configure(width=198)
+        self.waiting_card.pack(side="right", anchor="center")
+
+        w_inner = self.waiting_card.inner
+        tk.Label(
+            w_inner,
+            text="ĐANG CHỜ",
+            bg=p["surface"],
+            fg=p["fg_muted"],
+            font=("Segoe UI", 12, "bold"),
+            anchor="center",
+        ).pack(fill="x", pady=(0, 2))
+
+        self.lbl_waiting = tk.Label(
+            w_inner,
+            text="-- ca",
+            bg=p["surface"],
+            fg=p["accent"],
+            font=("Segoe UI", 34, "bold"),
+            anchor="center",
+        )
+        self.lbl_waiting.pack(fill="x")
+
+    def _make_toggle_row(self, parent, title_text: str, sub_text: str, var: tk.BooleanVar, on_toggle):
+        """Tạo 1 hàng tùy chọn gọn đẹp: nhãn chữ to bấm được + trạng thái + ToggleSwitch đồng màu."""
+        p = self.palette
+        wrap = tk.Frame(parent, bg=p["surface"])
+        wrap.pack(fill="x")
+
+        top = tk.Frame(wrap, bg=p["surface"])
+        top.pack(fill="x", pady=(0, 4))
+
+        lbl_title = tk.Label(
+            top,
+            text=title_text,
+            bg=p["surface"],
+            fg=p["fg"],
+            font=("Segoe UI", 15, "bold"),
+            anchor="w",
+            cursor="hand2",
+        )
+        lbl_title.pack(side="left")
+
+        sw = ToggleSwitch(
+            top,
+            variable=var,
+            command=on_toggle,
+            on_color=p["ios_green"],   # Xanh lá iOS chuẩn cho cả 3 công tắc
+            off_color=p["border"],
+            parent_bg=p["surface"],
+            width=64,
+            height=32,
+        )
+        sw.pack(side="right", padx=(14, 0))
+
+        lbl_state = tk.Label(
+            top,
+            text="Đang bật",
+            bg=p["surface"],
+            fg=p["ios_green_text"],
+            font=("Segoe UI", 13, "bold"),
+        )
+        lbl_state.pack(side="right")
+
+        lbl_sub = tk.Label(
+            wrap,
+            text=sub_text,
             bg=p["surface"],
             fg=p["fg_muted"],
             font=("Segoe UI", 12),
             anchor="w",
         )
-        self.lbl_banner_sub.pack(fill="x", pady=(4, 0))
+        lbl_sub.pack(fill="x")
 
-    def _build_kpi_row(self) -> None:
-        kpi_frame = ttk.Frame(self)
-        kpi_frame.pack(fill="x", pady=(0, 14))
-        for i in range(3):
-            kpi_frame.columnconfigure(i, weight=1, uniform="kpi")
+        def _click_label(_event=None):
+            new_val = not bool(var.get())
+            var.set(new_val)
+            on_toggle(new_val)
 
-        self.lbl_waiting = self._make_kpi_card(kpi_frame, 0, "ĐANG CHỜ TRÊN MÁY", "-- ca")
-        self.lbl_today = self._make_kpi_card(kpi_frame, 1, "BỆNH NHÂN HÔM NAY", "0 ca")
-        self.lbl_scans = self._make_kpi_card(kpi_frame, 2, "SỐ LƯỢT ĐÃ QUÉT", "0")
+        lbl_title.bind("<Button-1>", _click_label)
+        return lbl_title, lbl_sub, lbl_state, sw
 
-    def _make_kpi_card(self, parent, col: int, title: str, value: str):
-        card = tk.Frame(
-            parent,
-            bg=self.palette["surface"],
-            highlightbackground=self.palette["border"],
-            highlightthickness=1,
-            padx=18,
-            pady=14,
+    def _build_simple_toggles(self) -> None:
+        p = self.palette
+        self.toggle_card = RoundedCard(
+            self,
+            fill_color=p["surface"],
+            border_color=p["border"],
+            border_width=1,
+            outer_bg=p["bg"],
+            radius=20,
+            pad_x=30,
+            pad_y=14,
+            height=312,
         )
-        card.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 10, 0))
+        self.toggle_card.pack(fill="both", expand=True, pady=(0, 2))
+        inner = self.toggle_card.inner
+
+        content = tk.Frame(inner, bg=p["surface"])
+        content.pack(fill="x", expand=True, anchor="center")
 
         tk.Label(
-            card,
-            text=title,
-            bg=self.palette["surface"],
-            fg=self.palette["fg_muted"],
-            font=("Segoe UI", 11, "bold"),
+            content,
+            text="Tùy chọn nhận thông báo",
+            bg=p["surface"],
+            fg=p["fg"],
+            font=("Segoe UI", 17, "bold"),
             anchor="w",
-        ).pack(fill="x")
+        ).pack(fill="x", pady=(0, 10))
 
-        val_lbl = tk.Label(
-            card,
-            text=value,
-            bg=self.palette["surface"],
-            fg=self.palette["accent"],
-            font=("Segoe UI", 26, "bold"),
-            anchor="w",
+        # 1. Gửi tin nhắn Telegram
+        self.lbl_tg_title, self.lbl_tg_hint, self.lbl_tg_state, self.sw_telegram = self._make_toggle_row(
+            content,
+            "Gửi tin nhắn Telegram",
+            "Nhận tin qua điện thoại khi có bệnh nhân mới.",
+            self.tg_enabled_var,
+            self._on_toggle_telegram,
         )
-        val_lbl.pack(fill="x", pady=(6, 0))
-        return val_lbl
 
-    def _build_today_patients(self) -> None:
-        header = ttk.Frame(self)
-        header.pack(fill="x", pady=(0, 6))
+        tk.Frame(content, bg=p["border"], height=1).pack(fill="x", pady=10)
 
-        ttk.Label(
-            header,
-            text="DANH SÁCH BỆNH NHÂN QUÉT ĐƯỢC HÔM NAY",
-            font=("Segoe UI", 12, "bold"),
-        ).pack(side="left")
-
-        self.lbl_list_note = ttk.Label(
-            header,
-            text="",
-            font=("Segoe UI", 11),
-            foreground=self.palette["fg_muted"],
+        # 2. Phát loa liên tục (+ Đọc tên nếu bật TTS)
+        self.lbl_cont_title, self.lbl_cont_hint, self.lbl_cont_state, self.sw_cont = self._make_toggle_row(
+            content,
+            "Phát loa báo bệnh nhân liên tục trên máy tính",
+            "Kêu liên tục cho tới khi bấm tắt hoặc ca rời danh sách chờ.",
+            self.snd_cont_var,
+            self._on_toggle_continuous,
         )
-        self.lbl_list_note.pack(side="right")
 
-        container = tk.Frame(
-            self,
-            bg=self.palette["surface"],
-            highlightbackground=self.palette["border"],
-            highlightthickness=1,
+        tk.Frame(content, bg=p["border"], height=1).pack(fill="x", pady=10)
+
+        # 3. Phát loa trong vòng N giây (+ Đọc tên nếu bật TTS)
+        short_sec = max(1, int(self.controller.config.get("sound_short_duration_sec", 5)))
+        self.lbl_short_title, self.lbl_short_hint, self.lbl_short_state, self.sw_short = self._make_toggle_row(
+            content,
+            f"Phát loa báo bệnh nhân trong vòng {short_sec} giây",
+            f"Chỉ kêu nhẹ {short_sec} giây để không ồn phòng trực.",
+            self.snd_short_var,
+            self._on_toggle_short,
         )
-        container.pack(fill="both", expand=True)
 
-        cols = ("time", "name", "age", "indication")
-        self.tree = ttk.Treeview(container, columns=cols, show="headings", selectmode="browse")
+    # ---------- Xử lý bật/tắt (lưu thẳng vào database.db) ----------
+    def _on_toggle_telegram(self, enabled: bool) -> None:
+        val = bool(enabled)
+        self.controller.config.update({"telegram_enabled": val}, save_now=True)
+        self.controller.log(
+            "📨 Đã BẬT gửi tin nhắn Telegram (từ Trang Chính)." if val else "🔕 Đã TẮT gửi tin nhắn Telegram (từ Trang Chính).",
+            "SUCCESS" if val else "WARNING",
+        )
+        self._refresh_toggle_texts()
+        self.controller.notify_ui_refresh("state")
 
-        self.tree.heading("time", text="Giờ nhận")
-        self.tree.heading("name", text="Họ và tên")
-        self.tree.heading("age", text="Tuổi")
-        self.tree.heading("indication", text="Chỉ định siêu âm")
-
-        self.tree.column("time", width=110, minwidth=80, anchor="center", stretch=False)
-        self.tree.column("name", width=260, minwidth=150, anchor="w", stretch=False)
-        self.tree.column("age", width=80, minwidth=60, anchor="center", stretch=False)
-        self.tree.column("indication", width=480, minwidth=200, anchor="w", stretch=True)
-
-        vsb = ttk.Scrollbar(container, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=vsb.set)
-
-        self.tree.pack(side="left", fill="both", expand=True)
-        vsb.pack(side="right", fill="y")
-
-        self.tree.tag_configure("priority", foreground=self.palette["danger"])
-        self.tree.bind("<Double-1>", lambda _e: self._show_detail())
-
-    def refresh_patients(self) -> None:
-        rows: List[Dict[str, Any]] = self.controller.db.get_patients(days=1, limit=200)
-        self.tree.delete(*self.tree.get_children())
-        self._rows_cache.clear()
-
-        for idx, r in enumerate(rows):
-            iid = f"d_{idx}"
-            self._rows_cache[iid] = r
-            created = str(r.get("created_at", ""))
-            short_time = created[11:16] if len(created) >= 16 else created
-            name_disp = r.get("name", "")
-            tags = ()
-            if r.get("priority"):
-                name_disp = f"★ {name_disp}"
-                tags = ("priority",)
-            self.tree.insert(
-                "",
-                "end",
-                iid=iid,
-                values=(
-                    short_time,
-                    name_disp,
-                    r.get("age", ""),
-                    r.get("indication", ""),
-                ),
-                tags=tags,
-            )
-
-        if rows:
-            self.lbl_list_note.configure(text=f"Nhấp đúp vào dòng để xem chi tiết ({len(rows)} ca)")
+    def _on_toggle_continuous(self, enabled: bool) -> None:
+        if enabled:
+            self.snd_short_var.set(False)
+            self.controller.config.update({"sound_enabled": True, "sound_alert_mode": "continuous"}, save_now=True)
+            self.controller.log("🔊 Đã chọn chế độ: Phát loa báo bệnh nhân LIÊN TỤC.", "SUCCESS")
         else:
-            self.lbl_list_note.configure(text="Chưa có ca mới hôm nay — phần mềm vẫn đang tự động theo dõi.")
+            if not self.snd_short_var.get():
+                self.controller.config.update({"sound_enabled": False}, save_now=True)
+                self.controller.sound.stop()
+                self.controller.log("🔇 Đã TẮT phát loa báo bệnh nhân.", "WARNING")
+        self._refresh_toggle_texts()
+        self.controller.notify_ui_refresh("state")
 
-    def _show_detail(self) -> None:
-        sel = self.tree.selection()
-        if not sel:
-            return
-        p = self._rows_cache.get(sel[0])
-        if not p:
-            return
-        detail = (
-            f"Họ tên: {p.get('name', '')} ({p.get('age', '')} tuổi)\n"
-            f"Giờ nhận: {p.get('created_at', '')}\n"
-            f"Chỉ định: {p.get('indication', '')}\n"
-            f"Chẩn đoán: {p.get('diagnosis', '')}\n"
-            f"Bác sĩ chỉ định: {p.get('doctor', '')}"
-        )
-        messagebox.showinfo("Thông tin bệnh nhân", detail)
+    def _on_toggle_short(self, enabled: bool) -> None:
+        short_sec = max(1, int(self.controller.config.get("sound_short_duration_sec", 5)))
+        if enabled:
+            self.snd_cont_var.set(False)
+            self.controller.config.update({"sound_enabled": True, "sound_alert_mode": "short"}, save_now=True)
+            self.controller.log(f"🔔 Đã chọn chế độ: Phát loa báo bệnh nhân trong vòng {short_sec} giây.", "SUCCESS")
+        else:
+            if not self.snd_cont_var.get():
+                self.controller.config.update({"sound_enabled": False}, save_now=True)
+                self.controller.sound.stop()
+                self.controller.log("🔇 Đã TẮT phát loa báo bệnh nhân.", "WARNING")
+        self._refresh_toggle_texts()
+        self.controller.notify_ui_refresh("state")
 
-    def refresh_status(self, snapshot: Dict[str, Any], stats: Dict[str, int]) -> None:
+    def _refresh_toggle_texts(self) -> None:
+        p = self.palette
+        tts_on = bool(self.controller.config.get("tts_enabled", False))
+        short_sec = max(1, int(self.controller.config.get("sound_short_duration_sec", 5)))
+
+        if tts_on:
+            self.lbl_cont_title.configure(text="Phát loa báo bệnh nhân liên tục + Đọc tên")
+            self.lbl_short_title.configure(text=f"Phát loa báo bệnh nhân trong vòng {short_sec} giây + Đọc tên")
+        else:
+            self.lbl_cont_title.configure(text="Phát loa báo bệnh nhân liên tục trên máy tính")
+            self.lbl_short_title.configure(text=f"Phát loa báo bệnh nhân trong vòng {short_sec} giây")
+
+        for var, lbl in [
+            (self.tg_enabled_var, self.lbl_tg_state),
+            (self.snd_cont_var, self.lbl_cont_state),
+            (self.snd_short_var, self.lbl_short_state),
+        ]:
+            if var.get():
+                lbl.configure(text="Đang bật", fg=p["ios_green_text"])
+            else:
+                lbl.configure(text="Đang tắt", fg=p["fg_muted"])
+
+    def sync_toggles_from_config(self) -> None:
+        tg_on = bool(self.controller.config.get("telegram_enabled", True))
+        snd_on = bool(self.controller.config.get("sound_enabled", True))
+        mode = str(self.controller.config.get("sound_alert_mode", "continuous")).strip()
+        self.tg_enabled_var.set(tg_on)
+        self.snd_cont_var.set(snd_on and mode != "short")
+        self.snd_short_var.set(snd_on and mode == "short")
+        self._refresh_toggle_texts()
+
+    def _set_banner(self, fill: str, border: str, title: str, title_fg: str, sub: str, num_fg: str) -> None:
+        key = (fill, border, title, title_fg, sub, num_fg)
+        if key == self._last_banner_key:
+            return
+        self._last_banner_key = key
+
+        self.banner_card.set_colors(fill, border)
+        self._banner_left.configure(bg=fill)
+        self.lbl_banner_title.configure(text=title, bg=fill, fg=title_fg)
+        self.lbl_banner_sub.configure(text=sub, bg=fill)
+        self.waiting_card.set_colors(self.palette["surface"], border, outer_color=fill)
+        self.lbl_waiting.configure(fg=num_fg)
+
+    def refresh_status(self, snapshot: Dict[str, Any], _stats: Dict[str, int] = None) -> None:
         p = self.palette
 
-        # 3 con số lớn, rõ ràng
         w = snapshot["waiting_count"]
-        self.lbl_waiting.configure(text=f"{w} ca" if w >= 0 else "-- ca")
-        self.lbl_today.configure(text=f"{stats['today_patients']} ca")
-        self.lbl_scans.configure(text=f"{snapshot['total_scans']}")
+        w_text = f"{w} ca" if w >= 0 else "-- ca"
+        if self.lbl_waiting.cget("text") != w_text:
+            self.lbl_waiting.configure(text=w_text)
 
-        # Banner trạng thái thân thiện, dễ hiểu ngay cả nửa đêm
+        tg_on = bool(snapshot.get("telegram_enabled", True))
+        snd_on = bool(snapshot.get("sound_enabled", True))
+        mode = str(snapshot.get("sound_alert_mode", "continuous")).strip()
+        tts_on = bool(snapshot.get("tts_enabled", False))
+        short_sec = max(1, int(snapshot.get("sound_short_duration_sec", 5)))
+
+        if self.tg_enabled_var.get() != tg_on:
+            self.tg_enabled_var.set(tg_on)
+        if self.snd_cont_var.get() != (snd_on and mode != "short"):
+            self.snd_cont_var.set(snd_on and mode != "short")
+        if self.snd_short_var.get() != (snd_on and mode == "short"):
+            self.snd_short_var.set(snd_on and mode == "short")
+        self._refresh_toggle_texts()
+
+        tg_sched_text = snapshot.get("telegram_schedule_text", "Gửi Telegram cả ngày")
+        sched_text = snapshot.get("sound_schedule_text", "Sẵn sàng báo loa")
+        tts_note = "  •  Có đọc tên tiếng Việt" if tts_on else ""
+
+        h_tg = f"Nhận tin qua điện thoại  •  {tg_sched_text}."
+        h_cont = f"Kêu liên tục tới khi tắt hoặc ca rời danh sách  •  {sched_text}{tts_note}."
+        h_short = f"Chỉ kêu nhẹ {short_sec} giây{tts_note}  •  {sched_text}."
+        hints_key = (h_tg, h_cont, h_short)
+        if hints_key != self._last_hints:
+            self._last_hints = hints_key
+            self.lbl_tg_hint.configure(text=h_tg)
+            self.lbl_cont_hint.configure(text=h_cont)
+            self.lbl_short_hint.configure(text=h_short)
+
         if snapshot["is_alarm_playing"]:
             rem = snapshot["alarm_remaining_sec"]
-            self.banner.configure(highlightbackground=p["danger"])
-            self.lbl_banner_title.configure(
-                text=f"CÓ BỆNH NHÂN MỚI — ĐANG PHÁT LOA ({rem}s)",
-                fg=p["danger"],
-            )
-            self.lbl_banner_sub.configure(
-                text="Bấm nút TẮT LOA NGAY ở góc phải trên (hoặc nhấn phím Space) để tắt chuông.",
+            self._set_banner(
+                p["danger_soft"], p["danger"],
+                f"Có bệnh nhân mới — Đang kêu ({rem}s)",
+                p["danger_text"],
+                "Nhấn nút TẮT LOA NGAY ở góc phải trên hoặc phím Space để tắt chuông.",
+                p["danger"],
             )
         elif not snapshot["is_bot_active"]:
-            self.banner.configure(highlightbackground=p["warning"])
-            self.lbl_banner_title.configure(
-                text="PHẦN MỀM ĐANG TẠM TẮT (OFF)",
-                fg=p["warning"],
-            )
-            self.lbl_banner_sub.configure(
-                text="Hiện không báo loa và không gửi tin. Bấm nút ĐANG TẮT (OFF) để bật lại.",
+            self._set_banner(
+                p["warning_soft"], p["warning"],
+                "Phần mềm đang tạm tắt (OFF)",
+                p["warning_text"],
+                "Hiện không báo loa và không gửi tin. Bấm nút ĐANG TẮT (OFF) để bật lại.",
+                p["warning_text"],
             )
         elif snapshot["chrome_status"] == "waiting":
-            self.banner.configure(highlightbackground=p["warning"])
-            self.lbl_banner_title.configure(
-                text="ĐANG CHỜ KẾT NỐI TRANG SIÊU ÂM...",
-                fg=p["warning"],
-            )
-            self.lbl_banner_sub.configure(
-                text="Hãy đảm bảo Chrome đang mở trang danh sách chờ siêu âm 4D.",
+            self._set_banner(
+                p["warning_soft"], p["warning"],
+                "Đang chờ kết nối trang siêu âm...",
+                p["warning_text"],
+                "Hãy mở Google Chrome và vào trang danh sách chờ siêu âm 4D.",
+                p["warning_text"],
             )
         elif snapshot["chrome_status"] == "disconnected":
-            self.banner.configure(highlightbackground=p["danger"])
-            self.lbl_banner_title.configure(
-                text=f"MẤT KẾT NỐI TRANG SIÊU ÂM ({snapshot['elapsed_sec']} giây)",
-                fg=p["danger"],
+            self._set_banner(
+                p["danger_soft"], p["danger"],
+                f"Mất kết nối trang siêu âm ({snapshot['elapsed_sec']}s)",
+                p["danger_text"],
+                "Vui lòng kiểm tra lại tab Chrome phòng siêu âm hoặc mạng internet.",
+                p["danger"],
             )
-            self.lbl_banner_sub.configure(
-                text="Vui lòng kiểm tra lại tab Chrome phòng siêu âm hoặc kết nối mạng.",
+        elif not snd_on:
+            self._set_banner(
+                p["accent_soft"], p["accent"],
+                "Đang hoạt động — Loa đang tắt",
+                p["accent_text"],
+                "Bật lại một trong hai chế độ loa bên dưới nếu cần nghe chuông báo.",
+                p["accent"],
+            )
+        elif snapshot["is_muted"]:
+            self._set_banner(
+                p["warning_soft"], p["warning"],
+                "Đang hoạt động — Đã tắt tiếng loa",
+                p["warning_text"],
+                "Mở lại loa trong mục Nhật Ký khi cần.",
+                p["warning_text"],
+            )
+        elif snapshot["snooze_remaining_sec"] > 0:
+            s = snapshot["snooze_remaining_sec"]
+            self._set_banner(
+                p["warning_soft"], p["warning"],
+                f"Tạm nghỉ loa ({s // 60}p{s % 60:02d}s)",
+                p["warning_text"],
+                "Hết thời gian tạm nghỉ loa sẽ tự động bật lại.",
+                p["warning_text"],
+            )
+        elif not snapshot.get("sound_allowed", True):
+            self._set_banner(
+                p["accent_soft"], p["accent"],
+                "Đang hoạt động — Chưa tới giờ báo loa",
+                p["accent_text"],
+                f"{sched_text}.",
+                p["accent"],
             )
         else:
-            # Chrome đang kết nối tốt & bot đang bật
-            if not snapshot.get("sound_enabled", True):
-                self.banner.configure(highlightbackground=p["warning"])
-                self.lbl_banner_title.configure(
-                    text="ĐANG HOẠT ĐỘNG — LOA ĐANG TẮT TRONG CÀI ĐẶT",
-                    fg=p["warning"],
-                )
-                self.lbl_banner_sub.configure(
-                    text="Vẫn theo dõi bệnh nhân & gửi Telegram. Bật lại loa trong tab Âm Thanh nếu cần.",
-                )
-            elif snapshot["is_muted"]:
-                self.banner.configure(highlightbackground=p["warning"])
-                self.lbl_banner_title.configure(
-                    text="ĐANG HOẠT ĐỘNG — ĐÃ TẠM TẮT TIẾNG LOA",
-                    fg=p["warning"],
-                )
-                self.lbl_banner_sub.configure(
-                    text="Vẫn quét bệnh nhân & gửi Telegram. Mở lại loa ở tab Nhật Ký.",
-                )
-            elif snapshot["snooze_remaining_sec"] > 0:
-                s = snapshot["snooze_remaining_sec"]
-                self.banner.configure(highlightbackground=p["warning"])
-                self.lbl_banner_title.configure(
-                    text=f"ĐANG HOẠT ĐỘNG — TẠM NGHỈ LOA ({s // 60}p{s % 60:02d}s)",
-                    fg=p["warning"],
-                )
-                self.lbl_banner_sub.configure(
-                    text="Hết thời gian nghỉ loa sẽ tự động bật lại bình thường.",
-                )
-            elif not snapshot.get("sound_allowed", True):
-                self.banner.configure(highlightbackground=p["accent"])
-                self.lbl_banner_title.configure(
-                    text="ĐANG HOẠT ĐỘNG — CHƯA TỚI GIỜ PHÁT LOA",
-                    fg=p["accent"],
-                )
-                self.lbl_banner_sub.configure(
-                    text=f"{snapshot.get('sound_schedule_text', '')} • Phần mềm vẫn theo dõi & lưu danh sách.",
-                )
-            else:
-                self.banner.configure(highlightbackground=p["success"])
-                self.lbl_banner_title.configure(
-                    text="PHẦN MỀM ĐANG HOẠT ĐỘNG TỐT",
-                    fg=p["success"],
-                )
-                self.lbl_banner_sub.configure(
-                    text=f"Sẽ tự động báo loa khi có bệnh nhân mới ({snapshot.get('sound_schedule_text', 'Sẵn sàng')}).",
-                )
+            mode_desc = f"chế độ kêu {short_sec} giây" if mode == "short" else "chế độ kêu liên tục"
+            read_desc = " + đọc tên tiếng Việt" if tts_on else ""
+            self._set_banner(
+                p["success_soft"], p["success"],
+                "Phần mềm đang hoạt động tốt",
+                p["success_text"],
+                f"Sẵn sàng báo bệnh nhân mới ({mode_desc}{read_desc}).",
+                p["success_text"],
+            )

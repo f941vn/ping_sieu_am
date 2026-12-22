@@ -34,9 +34,22 @@ except Exception:
 
 
 SOUND_STYLES: List[Tuple[str, str]] = [
+    # --- Nhóm êm tai & thân thiện (mới bổ sung) ---
+    ("soft_doorbell", "🚪 Chuông cửa 'Bính Boong' êm ái"),
+    ("marimba_happy", "🎶 Marimba vui tươi (ấm áp, nảy nhẹ)"),
+    ("music_box", "🎵 Hộp nhạc dịu êm (cực hợp trực đêm)"),
+    ("wind_chime", "🎐 Chuông gió thư giãn (thanh thoát)"),
+    ("harp_arpeggio", "🪕 Đàn Harp rải nốt mềm mại"),
+    ("morning_birds", "🐦 Sáng sớm vui vẻ (tươi sáng nhẹ nhàng)"),
+    # --- Nhóm game vui nhộn ---
+    ("game_coin", "🪙 Ting! Nhặt xu (game vui nhộn)"),
+    ("game_levelup", "⭐ Lên cấp / Chúc mừng (game nhẹ)"),
+    ("game_clear", "🏁 Kết thúc màn / Hoàn thành (bính boong)"),
+    ("bubble_pop", "🫧 Giọt nước / Bong bóng nhẹ vui tai"),
+    # --- Nhóm chuông tiêu chuẩn (giữ lại) ---
     ("hospital_chime", "🔔 Chuông bệnh viện (Ding-Dong-Ding êm dịu)"),
     ("double_bell", "🛎️ Chuông đôi (Ding-Dong)"),
-    ("melody_alert", "🎵 Giai điệu thông báo (4 nốt vui tai)"),
+    ("melody_alert", "🎼 Giai điệu thông báo (4 nốt vui tai)"),
     ("radar_ping", "📡 Sonar / Radar Ping"),
     ("beep_classic", "📟 Bíp chuẩn (tùy chỉnh Hz & nhịp)"),
     ("siren_urgent", "🚨 Còi cảnh báo khẩn cấp (Cao - Thấp)"),
@@ -52,10 +65,12 @@ def _build_wav_bytes(
     volume: float = 0.8,
     sample_rate: int = 22050,
     harmonics: bool = True,
+    envelope_mode: str = "bell",
 ) -> bytes:
     """
     Tổng hợp buffer WAV 16-bit mono mượt mà (có fade-in/fade-out chống nổ loa).
     notes: danh sách (freq_hz, duration_ms, pause_after_ms). freq_hz <= 0 là im lặng.
+    envelope_mode: "bell" (chuông êm), "pluck" (gảy marimba/harp), "flat" (bíp phẳng), "bubble" (pitch sweep nhẹ).
     """
     vol = max(0.0, min(1.0, volume))
     frames = bytearray()
@@ -63,24 +78,32 @@ def _build_wav_bytes(
 
     for freq, dur_ms, pause_ms in notes:
         n_samples = int(sample_rate * max(10, dur_ms) / 1000.0)
-        fade_samples = max(1, min(n_samples // 6, int(sample_rate * 0.015)))
+        fade_in = max(1, min(n_samples // 6, int(sample_rate * 0.010)))
+        fade_out = max(1, min(n_samples // 4, int(sample_rate * 0.020)))
 
         if freq <= 0 or max_amp == 0:
             frames.extend(b"\x00\x00" * n_samples)
         else:
-            two_pi_f = 2.0 * math.pi * freq / sample_rate
+            phase = 0.0
             for i in range(n_samples):
-                # Envelope mượt (attack nhanh, decay nhẹ như chuông)
-                if i < fade_samples:
-                    env = i / fade_samples
-                elif i > n_samples - fade_samples:
-                    env = (n_samples - i) / fade_samples
-                else:
-                    env = 1.0 - 0.35 * (i / n_samples) if harmonics else 1.0
+                progress = i / max(1, n_samples - 1)
+                cur_freq = freq * (1.0 + 0.55 * progress) if envelope_mode == "bubble" else freq
+                phase += 2.0 * math.pi * cur_freq / sample_rate
 
-                val = math.sin(two_pi_f * i)
+                if i < fade_in:
+                    env = i / fade_in
+                elif envelope_mode == "pluck":
+                    env = math.exp(-3.2 * progress) * (1.0 if i < n_samples - fade_out else (n_samples - i) / fade_out)
+                elif envelope_mode == "bubble":
+                    env = math.sin(math.pi * progress)
+                elif i > n_samples - fade_out:
+                    env = (n_samples - i) / fade_out
+                else:
+                    env = (1.0 - 0.40 * progress) if harmonics else 1.0
+
+                val = math.sin(phase)
                 if harmonics:
-                    val = 0.72 * val + 0.20 * math.sin(2.0 * two_pi_f * i) + 0.08 * math.sin(3.0 * two_pi_f * i)
+                    val = 0.72 * val + 0.20 * math.sin(2.0 * phase) + 0.08 * math.sin(3.0 * phase)
 
                 sample = int(max(-32767, min(32767, val * env * max_amp)))
                 frames.extend(struct.pack("<h", sample))
@@ -98,26 +121,51 @@ def _build_wav_bytes(
     return buf.getvalue()
 
 
-def _pattern_for_style(style: str, freq_hz: int, beep_ms: int) -> Tuple[List[Tuple[float, int, int]], bool]:
-    """Trả về (danh sách nốt, bật hòa âm) tương ứng với kiểu âm thanh."""
+def _pattern_for_style(style: str, freq_hz: int, beep_ms: int) -> Tuple[List[Tuple[float, int, int]], bool, str]:
+    """Trả về (danh sách nốt, bật hòa âm, envelope_mode) tương ứng với kiểu âm thanh."""
     f = max(150, min(4000, int(freq_hz)))
     b = max(50, min(2000, int(beep_ms)))
 
+    # --- Nhóm êm tai & thân thiện ---
+    if style == "soft_doorbell":
+        return [(659.25, 290, 60), (523.25, 480, 0)], True, "bell"
+    if style == "marimba_happy":
+        return [(523.25, 130, 30), (659.25, 130, 30), (783.99, 130, 30), (1046.50, 210, 40), (783.99, 240, 0)], True, "pluck"
+    if style == "music_box":
+        return [(783.99, 210, 30), (987.77, 210, 30), (1174.66, 210, 30), (1567.98, 420, 0)], True, "pluck"
+    if style == "wind_chime":
+        return [(880.0, 190, 30), (1108.73, 190, 30), (1318.51, 210, 30), (1760.0, 420, 0)], True, "pluck"
+    if style == "harp_arpeggio":
+        return [(523.25, 120, 20), (587.33, 120, 20), (659.25, 120, 20), (783.99, 120, 20), (880.0, 120, 20), (1046.50, 340, 0)], True, "pluck"
+    if style == "morning_birds":
+        return [(698.46, 120, 25), (880.0, 120, 25), (1046.50, 220, 45), (880.0, 200, 0)], True, "bell"
+
+    # --- Nhóm game vui nhộn ---
+    if style == "game_coin":
+        return [(987.77, 85, 15), (1318.51, 320, 0)], True, "pluck"
+    if style == "game_levelup":
+        return [(523.25, 110, 20), (659.25, 110, 20), (783.99, 110, 20), (1046.50, 360, 0)], True, "bell"
+    if style == "game_clear":
+        # G5 -> E5 -> C5 -> G5 (bính boong kết thúc rất êm, tích cực!)
+        return [(783.99, 140, 30), (659.25, 140, 30), (523.25, 180, 45), (783.99, 340, 0)], True, "pluck"
+    if style == "bubble_pop":
+        return [(420.0, 120, 55), (560.0, 140, 0)], False, "bubble"
+
+    # --- Nhóm tiêu chuẩn (giữ lại) ---
     if style == "hospital_chime":
-        # C5 -> E5 -> G5 êm dịu như chuông bệnh viện/sân bay
-        return [(523.25, 220, 40), (659.25, 220, 40), (783.99, 420, 0)], True
+        return [(523.25, 220, 40), (659.25, 220, 40), (783.99, 420, 0)], True, "bell"
     if style == "double_bell":
-        return [(880.0, 180, 70), (659.25, 320, 0)], True
+        return [(880.0, 180, 70), (659.25, 320, 0)], True, "bell"
     if style == "melody_alert":
-        return [(587.33, 130, 30), (739.99, 130, 30), (880.0, 130, 30), (1174.66, 260, 0)], True
+        return [(587.33, 130, 30), (739.99, 130, 30), (880.0, 130, 30), (1174.66, 260, 0)], True, "bell"
     if style == "radar_ping":
-        return [(1320.0, 110, 60), (1320.0, 110, 0)], False
+        return [(1320.0, 110, 60), (1320.0, 110, 0)], False, "bell"
     if style == "siren_urgent":
         high = max(f, 950)
         low = max(450, int(high * 0.68))
-        return [(high, 220, 30), (low, 220, 30), (high, 220, 0)], False
+        return [(high, 220, 30), (low, 220, 30), (high, 220, 0)], False, "flat"
     # beep_classic
-    return [(float(f), b, 0)], False
+    return [(float(f), b, 0)], False, "flat"
 
 
 class SoundEngine:
@@ -126,7 +174,7 @@ class SoundEngine:
     def __init__(self, logger: Optional[Callable[[str, str], None]] = None):
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
-        self._alarm_end_time: float = 0.0
+        self._alarm_end_mono: float = 0.0
         self._is_playing: bool = False
         self._current_label: str = ""
         self._snooze_until: float = 0.0
@@ -137,6 +185,7 @@ class SoundEngine:
         if PYGAME_AVAILABLE:
             try:
                 pygame.mixer.init(frequency=22050, size=-16, channels=2, buffer=512)
+                pygame.mixer.set_num_channels(16)
                 self._pygame_ready = True
             except Exception:
                 self._pygame_ready = False
@@ -175,13 +224,13 @@ class SoundEngine:
 
     def is_playing(self) -> bool:
         with self._lock:
-            return self._is_playing and time.time() < self._alarm_end_time
+            return self._is_playing and time.monotonic() < self._alarm_end_mono
 
     def get_alarm_remaining_sec(self) -> int:
         with self._lock:
             if not self._is_playing:
                 return 0
-            return max(0, int(self._alarm_end_time - time.time()))
+            return max(0, int(self._alarm_end_mono - time.monotonic()))
 
     def get_current_label(self) -> str:
         with self._lock:
@@ -192,7 +241,7 @@ class SoundEngine:
         with self._lock:
             self._stop_event.set()
             self._is_playing = False
-            self._alarm_end_time = 0.0
+            self._alarm_end_mono = 0.0
             self._current_label = ""
         try:
             winsound.PlaySound(None, winsound.SND_PURGE)
@@ -206,28 +255,38 @@ class SoundEngine:
                 pass
 
     # ---------- Phát 1 lần WAV / File ----------
-    def _play_wav_once(self, wav_bytes: bytes, stop_ev: threading.Event) -> None:
+    def _play_wav_once(
+        self,
+        wav_bytes: bytes,
+        stop_ev: threading.Event,
+        cached_sound: Any = None,
+    ) -> bool:
+        """Phát 1 lần WAV; trả True nếu phát thành công qua pygame hoặc winsound."""
         if stop_ev.is_set():
-            return
+            return False
         if self._pygame_ready:
             try:
-                snd = pygame.mixer.Sound(io.BytesIO(wav_bytes))
+                snd = cached_sound if cached_sound is not None else pygame.mixer.Sound(io.BytesIO(wav_bytes))
                 channel = snd.play()
-                while channel and channel.get_busy():
-                    if stop_ev.wait(0.05):
-                        channel.stop()
-                        return
-                return
+                if channel is not None:
+                    while channel.get_busy():
+                        if stop_ev.wait(0.05):
+                            channel.stop()
+                            return False
+                    return True
+                # Hết channel trống -> fallback winsound thay vì im lặng
             except Exception:
                 pass
         # Fallback dùng winsound.PlaySound từ RAM
         try:
             winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+            return True
         except Exception:
             try:
                 winsound.Beep(880, 150)
+                return True
             except Exception:
-                pass
+                return False
 
     def _play_custom_file_loop(
         self,
@@ -243,21 +302,24 @@ class SoundEngine:
             self._play_synth_loop("hospital_chime", duration_sec, base_volume, escalating, 880, 180, interval_sec, stop_ev)
             return
 
-        start_time = time.time()
-        end_time = start_time + duration_sec
+        start_mono = time.monotonic()
+        end_mono = start_mono + duration_sec
 
         if self._pygame_ready:
             try:
                 pygame.mixer.music.load(filepath)
-                while not stop_ev.is_set() and time.time() < end_time:
-                    vol = self._calc_volume(base_volume, escalating, start_time, duration_sec)
+                while not stop_ev.is_set() and time.monotonic() < end_mono:
+                    vol = self._calc_volume(base_volume, escalating, start_mono, duration_sec)
                     pygame.mixer.music.set_volume(vol)
                     pygame.mixer.music.play()
-                    while pygame.mixer.music.get_busy() and time.time() < end_time:
+                    while pygame.mixer.music.get_busy() and time.monotonic() < end_mono:
                         if stop_ev.wait(0.1):
                             pygame.mixer.music.stop()
                             return
-                    if stop_ev.wait(max(0.1, interval_sec)):
+                    remaining = end_mono - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if stop_ev.wait(min(remaining, max(0.08, interval_sec))):
                         break
                 pygame.mixer.music.stop()
                 return
@@ -266,10 +328,14 @@ class SoundEngine:
 
         # Fallback nếu là file .wav
         if filepath.lower().endswith(".wav"):
-            while not stop_ev.is_set() and time.time() < end_time:
+            while not stop_ev.is_set() and time.monotonic() < end_mono:
                 try:
                     winsound.PlaySound(filepath, winsound.SND_FILENAME | winsound.SND_ASYNC)
-                    if stop_ev.wait(max(1.0, interval_sec + 1.0)):
+                    remaining = end_mono - time.monotonic()
+                    if remaining <= 0:
+                        winsound.PlaySound(None, winsound.SND_PURGE)
+                        return
+                    if stop_ev.wait(min(remaining, max(1.0, interval_sec + 1.0))):
                         winsound.PlaySound(None, winsound.SND_PURGE)
                         return
                 except Exception:
@@ -278,12 +344,11 @@ class SoundEngine:
             self._play_synth_loop("hospital_chime", duration_sec, base_volume, escalating, 880, 180, interval_sec, stop_ev)
 
     @staticmethod
-    def _calc_volume(base_volume: float, escalating: bool, start_time: float, duration_sec: float) -> float:
+    def _calc_volume(base_volume: float, escalating: bool, start_mono: float, duration_sec: float) -> float:
         base = max(0.05, min(1.0, base_volume))
         if not escalating:
             return base
-        # Tăng dần từ 30% mức mục tiêu lên 100% mức mục tiêu trong 20 giây đầu
-        elapsed = time.time() - start_time
+        elapsed = time.monotonic() - start_mono
         ramp = min(1.0, elapsed / max(5.0, min(20.0, duration_sec * 0.5)))
         return base * (0.3 + 0.7 * ramp)
 
@@ -298,64 +363,112 @@ class SoundEngine:
         interval_sec: float,
         stop_ev: threading.Event,
     ) -> None:
-        start_time = time.time()
-        end_time = start_time + duration_sec
-        notes, harmonics = _pattern_for_style(style, freq_hz, beep_ms)
+        start_mono = time.monotonic()
+        end_mono = start_mono + duration_sec
+        notes, harmonics, env_mode = _pattern_for_style(style, freq_hz, beep_ms)
 
         cached_vol = -1.0
         cached_wav = b""
+        cached_snd = None
 
-        while not stop_ev.is_set() and time.time() < end_time:
-            vol = round(self._calc_volume(base_volume, escalating, start_time, duration_sec), 2)
+        while not stop_ev.is_set() and time.monotonic() < end_mono:
+            vol = round(self._calc_volume(base_volume, escalating, start_mono, duration_sec), 2)
             if vol != cached_vol:
-                cached_wav = _build_wav_bytes(notes, volume=vol, harmonics=harmonics)
+                cached_wav = _build_wav_bytes(notes, volume=vol, harmonics=harmonics, envelope_mode=env_mode)
                 cached_vol = vol
-            self._play_wav_once(cached_wav, stop_ev)
-            if stop_ev.wait(max(0.08, interval_sec)):
+                cached_snd = None
+                if self._pygame_ready:
+                    try:
+                        cached_snd = pygame.mixer.Sound(io.BytesIO(cached_wav))
+                    except Exception:
+                        cached_snd = None
+            played = self._play_wav_once(cached_wav, stop_ev, cached_sound=cached_snd)
+            if stop_ev.is_set():
+                break
+            remaining = end_mono - time.monotonic()
+            if remaining <= 0:
+                break
+            wait_sec = min(remaining, max(0.08, interval_sec if played else 0.5))
+            if stop_ev.wait(wait_sec):
                 break
 
     # ---------- Text-to-Speech (Đọc tên bệnh nhân) ----------
-    def speak_text(self, text: str, rate: int = 165, volume: float = 0.9) -> None:
-        """Đọc văn bản tiếng Việt trên luồng riêng (ưu tiên gTTS giọng Việt tự nhiên, dự phòng pyttsx3)."""
-        if not text.strip():
-            return
+    def _speak_blocking(
+        self,
+        text: str,
+        rate: int = 165,
+        volume: float = 0.9,
+        stop_ev: Optional[threading.Event] = None,
+    ) -> bool:
+        """
+        Đọc văn bản tiếng Việt đồng bộ (có thể hủy ngay bằng stop_ev).
+        Ưu tiên gTTS + pygame.mixer.music (ổn định nhất cho MP3 trên Windows), dự phòng pyttsx3.
+        """
+        clean_text = str(text or "").strip()
+        if not clean_text:
+            return False
+        if stop_ev is not None and stop_ev.is_set():
+            return False
 
-        def _tts_worker():
-            # Thử gTTS + pygame nếu có mạng & pygame sẵn sàng
-            if GTTS_AVAILABLE and self._pygame_ready:
-                tmp_path = ""
+        self._log(f"🗣️ Đang đọc tiếng Việt: {clean_text}", "INFO")
+
+        # Ưu tiên gTTS giọng Việt tự nhiên qua pygame.mixer.music
+        if GTTS_AVAILABLE and self._pygame_ready:
+            tmp_path = ""
+            try:
+                tts = gTTS(text=clean_text, lang="vi", slow=False)
+                fd, tmp_path = tempfile.mkstemp(suffix=".mp3")
+                os.close(fd)
+                tts.save(tmp_path)
+                if stop_ev is not None and stop_ev.is_set():
+                    return False
+                pygame.mixer.music.load(tmp_path)
+                pygame.mixer.music.set_volume(max(0.1, min(1.0, volume)))
+                pygame.mixer.music.play()
+                while pygame.mixer.music.get_busy():
+                    if stop_ev is not None and stop_ev.wait(0.08):
+                        pygame.mixer.music.stop()
+                        return False
+                    if stop_ev is None:
+                        time.sleep(0.08)
                 try:
-                    tts = gTTS(text=text, lang="vi", slow=False)
-                    fd, tmp_path = tempfile.mkstemp(suffix=".mp3")
-                    os.close(fd)
-                    tts.save(tmp_path)
-                    snd = pygame.mixer.Sound(tmp_path)
-                    snd.set_volume(max(0.1, min(1.0, volume)))
-                    ch = snd.play()
-                    while ch and ch.get_busy():
-                        time.sleep(0.1)
-                    return
+                    pygame.mixer.music.unload()
                 except Exception:
                     pass
-                finally:
-                    if tmp_path and os.path.exists(tmp_path):
-                        try:
-                            os.remove(tmp_path)
-                        except Exception:
-                            pass
+                return True
+            except Exception as e:
+                self._log(f"⚠️ gTTS lỗi ({e}), thử giọng đọc offline pyttsx3...", "WARNING")
+            finally:
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
 
-            # Dự phòng offline: pyttsx3
-            if PYTTSX3_AVAILABLE:
-                try:
-                    engine = pyttsx3.init()
-                    engine.setProperty("rate", max(100, min(260, int(rate))))
-                    engine.setProperty("volume", max(0.1, min(1.0, volume)))
-                    engine.say(text)
-                    engine.runAndWait()
-                except Exception as e:
-                    self._log(f"⚠️ Không thể phát giọng nói TTS: {e}", "WARNING")
+        # Dự phòng offline: pyttsx3
+        if PYTTSX3_AVAILABLE:
+            try:
+                engine = pyttsx3.init()
+                engine.setProperty("rate", max(100, min(260, int(rate))))
+                engine.setProperty("volume", max(0.1, min(1.0, volume)))
+                engine.say(clean_text)
+                engine.runAndWait()
+                return True
+            except Exception as e:
+                self._log(f"⚠️ Không thể phát giọng nói TTS: {e}", "WARNING")
+        else:
+            self._log("⚠️ Chưa có thư viện đọc giọng nói (gTTS / pyttsx3).", "WARNING")
+        return False
 
-        threading.Thread(target=_tts_worker, daemon=True).start()
+    def speak_text(self, text: str, rate: int = 165, volume: float = 0.9) -> None:
+        """Đọc văn bản tiếng Việt trên luồng riêng."""
+        if not str(text or "").strip():
+            return
+        threading.Thread(
+            target=self._speak_blocking,
+            args=(text, rate, volume, None),
+            daemon=True,
+        ).start()
 
     # ---------- API Chính: Kích hoạt chuông theo Profile ----------
     def trigger_profile(
@@ -394,29 +507,91 @@ class SoundEngine:
             new_ev = threading.Event()
             self._stop_event = new_ev
             self._is_playing = True
-            self._alarm_end_time = time.time() + duration_sec
+            self._alarm_end_mono = time.monotonic() + duration_sec
             self._current_label = label
 
+        self._log(
+            f"🔔 Bắt đầu phát loa [{label}] — kiểu {style}, thời lượng {int(duration_sec)}s, âm lượng {int(volume * 100)}%.",
+            "INFO",
+        )
+
         def _worker():
+            worker_start = time.monotonic()
             try:
                 if tts_text:
-                    # Phát 1 tiếng chuông ngắn báo hiệu rồi đọc tên bệnh nhân
-                    chime = _build_wav_bytes([(523.25, 160, 30), (783.99, 260, 0)], volume=volume, harmonics=True)
-                    self._play_wav_once(chime, new_ev)
-                    self.speak_text(tts_text, rate=tts_rate, volume=volume)
-                    if new_ev.wait(3.5):
+                    if duration_sec <= 15.0:
+                        # Chế độ ngắn (vd: 5 giây + đọc tên):
+                        # Phát chuông ngắn đủ duration_sec trước, rồi đọc rõ ràng TRỌN VẸN tên/tuổi/chỉ định
+                        if style == "custom_file":
+                            self._play_custom_file_loop(custom_file, duration_sec, volume, escalating, interval_sec, new_ev)
+                        else:
+                            self._play_synth_loop(style, duration_sec, volume, escalating, freq_hz, beep_ms, interval_sec, new_ev)
+                        if not new_ev.is_set():
+                            # Gia hạn thời gian trạng thái đang phát để nút Tắt Loa vẫn hủy được khi đang đọc
+                            with self._lock:
+                                if self._stop_event is new_ev:
+                                    self._alarm_end_mono = max(self._alarm_end_mono, time.monotonic() + 20.0)
+                            self._speak_blocking(tts_text, rate=tts_rate, volume=volume, stop_ev=new_ev)
                         return
 
+                    # Chế độ liên tục (vd: 600s + đọc tên):
+                    # Phát 1 tiếng chuông mở đầu -> đọc rõ tên/tuổi/chỉ định -> rồi tiếp tục kêu hết thời lượng
+                    chime = _build_wav_bytes([(523.25, 160, 30), (783.99, 260, 0)], volume=volume, harmonics=True)
+                    self._play_wav_once(chime, new_ev)
+                    self._speak_blocking(tts_text, rate=tts_rate, volume=volume, stop_ev=new_ev)
+                    if new_ev.is_set():
+                        return
+
+                remaining_dur = max(1.0, (worker_start + duration_sec) - time.monotonic())
                 if style == "custom_file":
-                    self._play_custom_file_loop(custom_file, duration_sec, volume, escalating, interval_sec, new_ev)
+                    self._play_custom_file_loop(custom_file, remaining_dur, volume, escalating, interval_sec, new_ev)
                 else:
-                    self._play_synth_loop(style, duration_sec, volume, escalating, freq_hz, beep_ms, interval_sec, new_ev)
+                    self._play_synth_loop(style, remaining_dur, volume, escalating, freq_hz, beep_ms, interval_sec, new_ev)
             finally:
                 with self._lock:
                     if self._stop_event is new_ev:
                         self._is_playing = False
-                        self._alarm_end_time = 0.0
+                        self._alarm_end_mono = 0.0
                         self._current_label = ""
 
         threading.Thread(target=_worker, daemon=True).start()
+        return True
+
+    def play_once_profile(self, profile: Dict[str, Any], label: str = "Xác nhận", force: bool = False) -> bool:
+        """Phát đúng 1 lần âm thanh xác nhận nhẹ nhàng (không lặp lại, vd: khi ca đã làm hoặc bị hủy)."""
+        if not force:
+            if self._manual_muted or self.get_snooze_remaining_sec() > 0:
+                return False
+
+        style = str(profile.get("style", "game_clear"))
+        volume = max(0, min(100, int(profile.get("volume", 65)))) / 100.0
+        freq_hz = int(profile.get("freq_hz", 784))
+        beep_ms = int(profile.get("beep_ms", 180))
+        custom_file = str(profile.get("custom_file", "")).strip()
+
+        def _once_worker():
+            dummy_stop = threading.Event()
+            if style == "custom_file" and custom_file and os.path.exists(custom_file):
+                if self._pygame_ready:
+                    try:
+                        snd = pygame.mixer.Sound(custom_file)
+                        snd.set_volume(volume)
+                        ch = snd.play()
+                        while ch and ch.get_busy():
+                            time.sleep(0.05)
+                        return
+                    except Exception:
+                        pass
+                if custom_file.lower().endswith(".wav"):
+                    try:
+                        winsound.PlaySound(custom_file, winsound.SND_FILENAME)
+                        return
+                    except Exception:
+                        pass
+            notes, harmonics, env_mode = _pattern_for_style(style, freq_hz, beep_ms)
+            wav_bytes = _build_wav_bytes(notes, volume=volume, harmonics=harmonics, envelope_mode=env_mode)
+            self._play_wav_once(wav_bytes, dummy_stop)
+
+        self._log(f"🎵 Phát âm thanh xác nhận 1 lần [{label}] — kiểu {style}, âm lượng {int(volume * 100)}%.", "INFO")
+        threading.Thread(target=_once_worker, daemon=True).start()
         return True
