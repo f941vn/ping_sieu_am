@@ -98,6 +98,16 @@ class DatabaseManager:
                         updated_at TEXT
                     )
                 """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS event_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        level TEXT,
+                        message TEXT,
+                        log_date TEXT,
+                        created_at TEXT
+                    )
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_event_logs_date ON event_logs(log_date)")
                 conn.commit()
             finally:
                 conn.close()
@@ -114,11 +124,13 @@ class DatabaseManager:
                 del_a = cur.rowcount
                 cur.execute("DELETE FROM send_logs WHERE created_at < ?", (cutoff,))
                 del_s = cur.rowcount
+                cur.execute("DELETE FROM event_logs WHERE created_at < ?", (cutoff,))
+                del_e = cur.rowcount
                 conn.commit()
-                if (del_p + del_a + del_s) > 0:
+                if (del_p + del_a + del_s + del_e) > 0:
                     conn.execute("VACUUM")
                     self._log(
-                        f"🧹 Đã dọn dữ liệu quá {days} ngày: {del_p} BN, {del_a} log hoạt động, {del_s} log gửi tin.",
+                        f"🧹 Đã dọn dữ liệu quá {days} ngày: {del_p} BN, {del_a} log hoạt động, {del_s} log gửi tin, {del_e} sự kiện.",
                         "INFO",
                     )
                 return del_p, del_a, del_s
@@ -334,5 +346,89 @@ class DatabaseManager:
             try:
                 conn.execute("DELETE FROM settings")
                 conn.commit()
+            finally:
+                conn.close()
+
+    # ================== NHẬT KÝ SỰ KIỆN LƯU THEO NGÀY (KHÔNG LƯU HEARTBEAT) ==================
+    def log_event(self, message: str, level: str = "INFO") -> None:
+        """Lưu vĩnh viễn các sự kiện quan trọng (lỗi, ca mới, telegram, bật/tắt...) theo ngày."""
+        lvl = str(level or "INFO").upper()
+        if lvl == "HEARTBEAT":
+            return
+        now_full = self._now_full()
+        log_date = now_full[:10]
+        with self._lock:
+            try:
+                conn = self._connect()
+                try:
+                    conn.execute(
+                        "INSERT INTO event_logs (level, message, log_date, created_at) VALUES (?, ?, ?, ?)",
+                        (lvl, str(message), log_date, now_full),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            except Exception:
+                pass
+
+    def clear_event_logs(self, log_date: str = "") -> int:
+        """Xóa nhật ký sự kiện theo ngày (log_date='YYYY-MM-DD') hoặc xóa toàn bộ (log_date=''). Không ảnh hưởng bảng bệnh nhân."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor()
+                if log_date:
+                    cur.execute("DELETE FROM event_logs WHERE log_date = ?", (log_date,))
+                else:
+                    cur.execute("DELETE FROM event_logs")
+                deleted = cur.rowcount
+                conn.commit()
+                return int(deleted)
+            finally:
+                conn.close()
+
+    def get_event_log_dates(self) -> List[str]:
+        """Trả về danh sách các ngày YYYY-MM-DD có sự kiện trong DB (mới nhất trước)."""
+        today_str = time.strftime("%Y-%m-%d")
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT DISTINCT log_date FROM event_logs WHERE log_date IS NOT NULL AND log_date != '' ORDER BY log_date DESC"
+                ).fetchall()
+                dates = [str(r["log_date"]) for r in rows]
+            finally:
+                conn.close()
+        if today_str not in dates:
+            dates.insert(0, today_str)
+        return dates
+
+    def get_event_logs(self, log_date: str = "", limit: int = 2000) -> List[Dict[str, Any]]:
+        """Lấy sự kiện theo ngày (YYYY-MM-DD) hoặc tất cả ngày (''), thứ tự cũ -> mới để đọc xuôi."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                if log_date:
+                    rows = conn.execute(
+                        """
+                        SELECT level, message, log_date, created_at
+                        FROM event_logs
+                        WHERE log_date = ?
+                        ORDER BY id DESC
+                        LIMIT ?
+                        """,
+                        (log_date, limit),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT level, message, log_date, created_at
+                        FROM event_logs
+                        ORDER BY id DESC
+                        LIMIT ?
+                        """,
+                        (limit,),
+                    ).fetchall()
+                return [dict(r) for r in reversed(rows)]
             finally:
                 conn.close()

@@ -456,6 +456,13 @@ class SettingsTab(ttk.Frame):
         self._vars["chrome_disconnect_timeout_sec"] = tk.IntVar(value=40)
         ttk.Spinbox(r1, from_=15, to=300, increment=5, textvariable=self._vars["chrome_disconnect_timeout_sec"], width=7).pack(side="left")
 
+        r1b = ttk.Frame(wd_box, style="Card.TFrame")
+        r1b.pack(fill="x", pady=(4, 2))
+        ttk.Label(r1b, text="Chờ kiểm chứng đăng xuất:", style="Card.TLabel", width=24).pack(side="left")
+        self._vars["logout_grace_sec"] = tk.IntVar(value=60)
+        ttk.Spinbox(r1b, from_=0, to=600, increment=5, textvariable=self._vars["logout_grace_sec"], width=7).pack(side="left", padx=(0, 8))
+        ttk.Label(r1b, text="giây  (vd: 60 = chờ 1 phút cho tự đăng nhập lại rồi mới báo động)", style="Muted.TLabel").pack(side="left")
+
         r2 = ttk.Frame(wd_box, style="Card.TFrame")
         r2.pack(fill="x", pady=4)
         self._vars["alarm_on_startup_fail"] = tk.BooleanVar()
@@ -850,6 +857,11 @@ class SettingsTab(ttk.Frame):
 
         threading.Thread(target=_job, daemon=True).start()
 
+    def sync_quick_flags(self) -> None:
+        """Chỉ đồng bộ cờ bật/tắt Telegram từ Trang Chính mà không ghi đè các ô người dùng đang chỉnh."""
+        if "telegram_enabled" in self._vars:
+            self._vars["telegram_enabled"].set(bool(self.controller.config.get("telegram_enabled", True)))
+
     def load_from_config(self) -> None:
         cfg = self.controller.config.get_all()
         for key, var in self._vars.items():
@@ -931,6 +943,7 @@ class SettingsTab(ttk.Frame):
                 "server_port": max(1024, min(65535, int(self._vars["server_port"].get()))),
                 "chrome_startup_timeout_sec": max(15, int(self._vars["chrome_startup_timeout_sec"].get())),
                 "chrome_disconnect_timeout_sec": max(15, int(self._vars["chrome_disconnect_timeout_sec"].get())),
+                "logout_grace_sec": max(0, min(600, int(self._vars["logout_grace_sec"].get()))),
                 "alarm_on_startup_fail": bool(self._vars["alarm_on_startup_fail"].get()),
                 "alarm_on_disconnect": bool(self._vars["alarm_on_disconnect"].get()),
                 "priority_keywords": self._vars["priority_keywords"].get().strip(),

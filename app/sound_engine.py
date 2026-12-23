@@ -32,6 +32,58 @@ except Exception:
     gTTS = None
     GTTS_AVAILABLE = False
 
+try:
+    import numpy as np
+    NUMPY_AVAILABLE = True
+except Exception:
+    np = None
+    NUMPY_AVAILABLE = False
+
+
+def _time_stretch_pcm(arr: Any, speed: float, sample_rate: int = 22050) -> Any:
+    """
+    Thay đổi tốc độ đọc giọng nói bằng overlap-add Hann window (giữ nguyên cao độ tự nhiên, không méo giọng chipmunk).
+    speed > 1.0 là đọc nhanh hơn; speed < 1.0 là đọc chậm hơn.
+    """
+    if not NUMPY_AVAILABLE or arr is None or len(arr) < 1024:
+        return arr
+    spd = max(0.55, min(2.0, float(speed)))
+    if abs(spd - 1.0) < 0.04:
+        return arr
+
+    src = arr.astype(np.float32)
+    is_stereo = src.ndim == 2
+    if not is_stereo:
+        src = src[:, np.newaxis]
+
+    n_in, n_ch = src.shape
+    win_len = max(512, int(sample_rate * 0.045))  # 45ms window mượt cho giọng nói
+    if win_len % 2 == 1:
+        win_len += 1
+    hop_out = win_len // 4
+    hop_in = max(1, int(round(hop_out * spd)))
+
+    window = np.hanning(win_len).astype(np.float32)[:, np.newaxis]
+    n_frames = max(1, (n_in - win_len) // hop_in + 1)
+    n_out = n_frames * hop_out + win_len
+
+    out = np.zeros((n_out, n_ch), dtype=np.float32)
+    norm = np.zeros((n_out, 1), dtype=np.float32)
+
+    for i in range(n_frames):
+        in_pos = i * hop_in
+        out_pos = i * hop_out
+        frame = src[in_pos:in_pos + win_len]
+        if len(frame) < win_len:
+            break
+        out[out_pos:out_pos + win_len] += frame * window
+        norm[out_pos:out_pos + win_len] += window * window
+
+    norm = np.maximum(norm, 1e-4)
+    out = out / norm
+    out = np.clip(out, -32767.0, 32767.0).astype(np.int16)
+    return np.ascontiguousarray(out if is_stereo else out[:, 0])
+
 
 SOUND_STYLES: List[Tuple[str, str]] = [
     # --- Nhóm êm tai & thân thiện (mới bổ sung) ---
@@ -181,6 +233,8 @@ class SoundEngine:
         self._manual_muted: bool = False
         self._logger = logger
         self._pygame_ready = False
+        self._mixer_lock = threading.RLock()
+        self._is_shutting_down = False
 
         if PYGAME_AVAILABLE:
             try:
@@ -236,7 +290,7 @@ class SoundEngine:
         with self._lock:
             return self._current_label if self.is_playing() else ""
 
-    # ---------- Dừng phát ----------
+    # ---------- Dừng phát & đóng hẳn hệ thống âm thanh ----------
     def stop(self) -> None:
         with self._lock:
             self._stop_event.set()
@@ -248,9 +302,27 @@ class SoundEngine:
         except Exception:
             pass
         if self._pygame_ready:
+            # Dùng try-acquire (non-blocking) tránh treo luồng UI nếu luồng phát đang load file MP3
+            acquired = self._mixer_lock.acquire(timeout=0.35)
             try:
                 pygame.mixer.music.stop()
                 pygame.mixer.stop()
+            except Exception:
+                pass
+            finally:
+                if acquired:
+                    self._mixer_lock.release()
+
+    def shutdown(self) -> None:
+        """Tắt hẳn loa và giải phóng pygame mixer khi thoát phần mềm (không bao giờ còn tiếng sót lại)."""
+        self._is_shutting_down = True
+        self.stop()
+        if self._pygame_ready:
+            self._pygame_ready = False
+            try:
+                pygame.mixer.music.stop()
+                pygame.mixer.stop()
+                pygame.mixer.quit()
             except Exception:
                 pass
 
@@ -262,22 +334,28 @@ class SoundEngine:
         cached_sound: Any = None,
     ) -> bool:
         """Phát 1 lần WAV; trả True nếu phát thành công qua pygame hoặc winsound."""
-        if stop_ev.is_set():
+        if stop_ev.is_set() or self._is_shutting_down:
             return False
         if self._pygame_ready:
             try:
-                snd = cached_sound if cached_sound is not None else pygame.mixer.Sound(io.BytesIO(wav_bytes))
-                channel = snd.play()
+                with self._mixer_lock:
+                    if stop_ev.is_set() or self._is_shutting_down:
+                        return False
+                    snd = cached_sound if cached_sound is not None else pygame.mixer.Sound(io.BytesIO(wav_bytes))
+                    channel = snd.play()
                 if channel is not None:
                     while channel.get_busy():
-                        if stop_ev.wait(0.05):
-                            channel.stop()
+                        if stop_ev.wait(0.05) or self._is_shutting_down:
+                            try:
+                                channel.stop()
+                            except Exception:
+                                pass
                             return False
                     return True
-                # Hết channel trống -> fallback winsound thay vì im lặng
             except Exception:
                 pass
-        # Fallback dùng winsound.PlaySound từ RAM
+        if stop_ev.is_set() or self._is_shutting_down:
+            return False
         try:
             winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
             return True
@@ -410,31 +488,71 @@ class SoundEngine:
         if stop_ev is not None and stop_ev.is_set():
             return False
 
-        self._log(f"🗣️ Đang đọc tiếng Việt: {clean_text}", "INFO")
+        rate_val = max(100, min(260, int(rate)))
+        speed_factor = max(0.60, min(1.85, rate_val / 165.0))
+        self._log(f"🗣️ Đang đọc tiếng Việt ({speed_factor:.2f}×): {clean_text}", "INFO")
 
-        # Ưu tiên gTTS giọng Việt tự nhiên qua pygame.mixer.music
-        if GTTS_AVAILABLE and self._pygame_ready:
+        # Ưu tiên gTTS + numpy overlap-add chỉnh tốc độ thật (giữ nguyên cao độ tự nhiên, không lệ thuộc ffmpeg/edge_tts)
+        if GTTS_AVAILABLE and self._pygame_ready and not self._is_shutting_down:
             tmp_path = ""
             try:
-                tts = gTTS(text=clean_text, lang="vi", slow=False)
                 fd, tmp_path = tempfile.mkstemp(suffix=".mp3")
                 os.close(fd)
-                tts.save(tmp_path)
-                if stop_ev is not None and stop_ev.is_set():
+                dl_done = threading.Event()
+                dl_err: List[Exception] = []
+
+                def _download_tts():
+                    try:
+                        # Dùng slow=True chỉ khi muốn tốc độ rất chậm để giữ rõ chữ
+                        tts = gTTS(text=clean_text, lang="vi", slow=(rate_val < 115))
+                        tts.save(tmp_path)
+                    except Exception as ex:
+                        dl_err.append(ex)
+                    finally:
+                        dl_done.set()
+
+                threading.Thread(target=_download_tts, daemon=True).start()
+                deadline = time.monotonic() + 8.0
+                while not dl_done.is_set():
+                    if self._is_shutting_down or (stop_ev is not None and stop_ev.is_set()):
+                        return False
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Tải giọng đọc gTTS quá 8s")
+                    if stop_ev is not None:
+                        if stop_ev.wait(0.08):
+                            return False
+                    else:
+                        time.sleep(0.08)
+                if dl_err:
+                    raise dl_err[0]
+                if self._is_shutting_down or (stop_ev is not None and stop_ev.is_set()):
                     return False
-                pygame.mixer.music.load(tmp_path)
-                pygame.mixer.music.set_volume(max(0.1, min(1.0, volume)))
-                pygame.mixer.music.play()
-                while pygame.mixer.music.get_busy():
-                    if stop_ev is not None and stop_ev.wait(0.08):
-                        pygame.mixer.music.stop()
+
+                # Điều chỉnh speed thật bằng pygame.sndarray + numpy (nếu slow=True đã giảm ~0.75x nên bù lại)
+                effective_speed = speed_factor / 0.78 if rate_val < 115 else speed_factor
+                with self._mixer_lock:
+                    if not self._pygame_ready or self._is_shutting_down:
+                        return False
+                    snd = pygame.mixer.Sound(tmp_path)
+                    if NUMPY_AVAILABLE and abs(effective_speed - 1.0) >= 0.04:
+                        try:
+                            mixer_freq = (pygame.mixer.get_init() or (22050,))[0]
+                            arr = pygame.sndarray.array(snd)
+                            stretched = _time_stretch_pcm(arr, effective_speed, sample_rate=mixer_freq)
+                            snd = pygame.sndarray.make_sound(stretched)
+                        except Exception as se:
+                            self._log(f"ℹ️ Không chỉnh tốc độ được ({se}), phát tốc độ chuẩn.", "INFO")
+                    snd.set_volume(max(0.1, min(1.0, volume)))
+                    ch = snd.play()
+                while ch is not None and ch.get_busy():
+                    if self._is_shutting_down or (stop_ev is not None and stop_ev.wait(0.06)):
+                        try:
+                            ch.stop()
+                        except Exception:
+                            pass
                         return False
                     if stop_ev is None:
-                        time.sleep(0.08)
-                try:
-                    pygame.mixer.music.unload()
-                except Exception:
-                    pass
+                        time.sleep(0.06)
                 return True
             except Exception as e:
                 self._log(f"⚠️ gTTS lỗi ({e}), thử giọng đọc offline pyttsx3...", "WARNING")

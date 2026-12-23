@@ -98,16 +98,18 @@ class TelegramService:
         force: bool = False,
         recipient_chat_id: Optional[str] = None,
         include_viewers: bool = False,
+        bypass_schedule: bool = False,
     ) -> bool:
         """
         Gửi tin nhắn HTML tới Telegram.
         - recipient_chat_id: gửi riêng tới 1 người (ví dụ trả lời lệnh hoặc test 1 người).
         - include_viewers=True: phát tới cả Admin lẫn danh sách người nhận phụ đang bật.
-        - force=True: bỏ qua cờ telegram_enabled / quiet_mute_telegram.
+        - bypass_schedule=True: bỏ qua kiểm tra khung giờ (dùng khi chế độ 'Bật liên tục').
+        - force=True: bỏ qua cờ telegram_enabled & kiểm tra khung giờ.
         """
         if not force and not self.config.get("telegram_enabled", True):
             return False
-        if not force:
+        if not force and not bypass_schedule:
             tg_allowed, tg_reason = self.config.is_telegram_allowed_now()
             if not tg_allowed:
                 self._log(f"🌙 {tg_reason} — bỏ qua gửi tin Telegram.", "INFO")

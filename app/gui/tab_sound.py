@@ -129,7 +129,11 @@ class SoundTab(ttk.Frame):
 
         ttk.Label(row2, text="Tốc độ đọc:", style="Card.TLabel").pack(side="left", padx=(6, 4))
         self._vars["tts_rate"] = tk.IntVar(value=165)
-        ttk.Spinbox(row2, from_=100, to=250, increment=5, textvariable=self._vars["tts_rate"], width=6).pack(side="left", padx=(0, 10))
+        sp_rate = ttk.Spinbox(row2, from_=100, to=260, increment=5, textvariable=self._vars["tts_rate"], width=6)
+        sp_rate.pack(side="left", padx=(0, 6))
+        self._lbl_tts_speed = ttk.Label(row2, text="(1.00×)", style="Muted.TLabel", width=8)
+        self._lbl_tts_speed.pack(side="left", padx=(0, 8))
+        self._vars["tts_rate"].trace_add("write", lambda *_: self._refresh_tts_speed_label())
 
         ttk.Button(row2, text="▶ Thử giọng đọc", command=self._test_tts).pack(side="left")
 
@@ -424,6 +428,16 @@ class SoundTab(ttk.Frame):
         except Exception as e:
             messagebox.showerror("Lỗi tham số", str(e))
 
+    def _refresh_tts_speed_label(self) -> None:
+        if not hasattr(self, "_lbl_tts_speed"):
+            return
+        try:
+            r = max(100, min(260, int(self._vars["tts_rate"].get())))
+            spd = max(0.60, min(1.85, r / 165.0))
+            self._lbl_tts_speed.configure(text=f"({spd:.2f}×)")
+        except Exception:
+            pass
+
     def _test_tts(self) -> None:
         tpl = self._vars["tts_template"].get().strip() or "Có bệnh nhân mới: {name}"
         sample = tpl.format(
@@ -433,8 +447,10 @@ class SoundTab(ttk.Frame):
             diagnosis="Đau bụng",
             doctor="Bác sĩ Hùng",
         )
-        self.controller.sound.speak_text(sample, rate=int(self._vars["tts_rate"].get()))
-        self.controller.log(f"🗣️ Đang đọc thử: {sample}", "INFO")
+        rate = max(100, min(260, int(self._vars["tts_rate"].get())))
+        spd = max(0.60, min(1.85, rate / 165.0))
+        self.controller.sound.speak_text(sample, rate=rate)
+        self.controller.log(f"🗣️ Đang đọc thử (tốc độ {rate} ≈ {spd:.2f}×): {sample}", "INFO")
 
     def load_from_config(self) -> None:
         cfg = self.controller.config.get_all()
@@ -458,6 +474,7 @@ class SoundTab(ttk.Frame):
         self._vars["escalating_volume"].set(bool(cfg.get("escalating_volume", False)))
         self._vars["tts_enabled"].set(bool(cfg.get("tts_enabled", False)))
         self._vars["tts_rate"].set(int(cfg.get("tts_rate", 165)))
+        self._refresh_tts_speed_label()
         self._vars["tts_template"].set(str(cfg.get("tts_template", "")))
         self._vars["test_duration"].set(int(cfg.get("sound_test", {}).get("duration_sec", 5)))
 
@@ -501,7 +518,12 @@ class SoundTab(ttk.Frame):
         self._vars["vanish_vol_lbl"].configure(text=f"{v_vol}%")
         self._vars["vanish_custom_file"].set(str(v_prof.get("custom_file", "")))
 
-    def save_to_config(self) -> None:
+    def sync_quick_flags(self) -> None:
+        """Chỉ đồng bộ cờ bật/tắt loa từ Trang Chính mà không ghi đè các ô người dùng đang chỉnh."""
+        if "sound_enabled" in self._vars:
+            self._vars["sound_enabled"].set(bool(self.controller.config.get("sound_enabled", True)))
+
+    def save_to_config(self, silent: bool = False) -> None:
         try:
             sound_wins = [
                 {"enabled": bool(en.get()), "start": st.get().strip() or "00:00", "end": ed.get().strip() or "00:00"}
@@ -538,8 +560,10 @@ class SoundTab(ttk.Frame):
                 "sound_vanish": self._collect_vanish_profile(),
             }
             self.controller.config.update(updates, save_now=True)
-            self.controller.log("💾 Đã lưu toàn bộ cấu hình âm thanh!", "SUCCESS")
             self.controller.notify_ui_refresh("state")
-            messagebox.showinfo("Đã lưu", "Cấu hình âm thanh đã được lưu và áp dụng ngay lập tức!")
+            if not silent:
+                self.controller.log("💾 Đã lưu toàn bộ cấu hình âm thanh!", "SUCCESS")
+                messagebox.showinfo("Đã lưu", "Cấu hình âm thanh đã được lưu vào database.db & settings_sync.json!")
         except Exception as e:
-            messagebox.showerror("Lỗi lưu cấu hình", f"Vui lòng kiểm tra lại các giá trị nhập vào:\n{e}")
+            if not silent:
+                messagebox.showerror("Lỗi lưu cấu hình", f"Vui lòng kiểm tra lại các giá trị nhập vào:\n{e}")

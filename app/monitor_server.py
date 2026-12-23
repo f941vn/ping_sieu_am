@@ -30,9 +30,16 @@ class MonitorController:
             command_handler=self.handle_telegram_command,
         )
 
-        # Trạng thái runtime (đọc trạng thái ON/OFF đã lưu từ database.db)
+        # Trạng thái runtime (3 chế độ: "on" liên tục 24/7 | "schedule" theo lịch | "off" tắt)
         self._state_lock = threading.RLock()
-        self.is_bot_active: bool = bool(self.config.get("bot_active", True))
+        saved_mode = str(self.config.get("bot_mode", "")).strip().lower()
+        if saved_mode not in ("on", "schedule", "off"):
+            saved_mode = "on" if bool(self.config.get("bot_active", True)) else "off"
+        self.bot_mode: str = saved_mode
+        self.is_bot_active: bool = (saved_mode != "off")
+        self._last_active_mode: str = saved_mode if saved_mode in ("on", "schedule") else str(self.config.get("last_active_mode", "on"))
+        if self._last_active_mode not in ("on", "schedule"):
+            self._last_active_mode = "on"
         self.force_stop_chrome_alarm: bool = False
         self.last_heartbeat_time: float = time.time()
         self.is_disconnected_alerted: bool = False
@@ -42,6 +49,11 @@ class MonitorController:
         self.has_live_waiting_list: bool = False
         self.last_disk_log_time: float = 0.0
         self.last_logout_alert_time: float = 0.0
+
+        # Theo dõi trạng thái đăng xuất với thời gian kiểm chứng (chống báo động giả)
+        self.is_logged_out: bool = False
+        self._logout_started_mono: float = 0.0
+        self._logout_alert_sent: bool = False
 
         # Trạng thái khởi động Chrome
         self.startup_time: float = time.time()
@@ -73,10 +85,18 @@ class MonitorController:
         return time.strftime("%Y-%m-%d %H:%M:%S")
 
     def log(self, message: str, level: str = "INFO") -> None:
+        lvl = str(level or "INFO").upper()
+        if lvl != "HEARTBEAT":
+            # Lưu SQLite trên luồng daemon để KHÔNG BAO GIỜ chặn luồng giao diện chính
+            threading.Thread(
+                target=self.db.log_event,
+                args=(message, lvl),
+                daemon=True,
+            ).start()
         self.event_queue.put({
             "type": "log",
             "time": self.get_now(),
-            "level": level,
+            "level": lvl,
             "message": message,
         })
 
@@ -139,16 +159,26 @@ class MonitorController:
 
     def stop(self) -> None:
         self._stop_event.set()
-        self.sound.stop()
+        self.sound.shutdown()
         self.telegram.stop_listener()
         reset_power_state()
-        if self._server:
-            try:
-                self._server.shutdown()
-                self._server.server_close()
-            except Exception:
-                pass
-            self._server = None
+        srv = self._server
+        self._server = None
+        if srv is not None:
+            # Tắt HTTP server trên luồng daemon tránh treo cứng giao diện khi đóng ứng dụng
+            def _close_srv():
+                try:
+                    srv.shutdown()
+                except Exception:
+                    pass
+                try:
+                    srv.server_close()
+                except Exception:
+                    pass
+
+            t = threading.Thread(target=_close_srv, daemon=True)
+            t.start()
+            t.join(timeout=0.8)
 
     def restart_server_if_needed(self) -> None:
         new_port = int(self.config.get("server_port", 8989))
@@ -220,20 +250,52 @@ class MonitorController:
         except Exception as e:
             self.log(f"❌ Không thể mở cổng {host}:{port} — {e}", "ERROR")
 
-    # ================== ĐIỀU KHIỂN TỪ GUI / TELEGRAM ==================
-    def set_bot_active(self, active: bool, source: str = "GUI") -> None:
-        active_bool = bool(active)
+    # ================== ĐIỀU KHIỂN 3 CHẾ ĐỘ TỪ GUI / TELEGRAM ==================
+    def set_bot_mode(self, mode: str, source: str = "GUI") -> None:
+        clean_mode = str(mode or "on").strip().lower()
+        if clean_mode not in ("on", "schedule", "off"):
+            clean_mode = "on"
+        active_bool = (clean_mode != "off")
         with self._state_lock:
+            self.bot_mode = clean_mode
             self.is_bot_active = active_bool
-        self.config.update({"bot_active": active_bool}, save_now=True)
-        if not active_bool:
+            if clean_mode in ("on", "schedule"):
+                self._last_active_mode = clean_mode
+            last_act = self._last_active_mode
+        self.config.update({"bot_mode": clean_mode, "bot_active": active_bool, "last_active_mode": last_act}, save_now=True)
+
+        if clean_mode == "off":
             self.stop_all_alarms(notify_chrome=True)
-            self.log(f"⏸ Đã TẠM DỪNG thông báo (OFF) từ {source} — đã lưu vào DB.", "WARNING")
+            self.log(f"⏸ Đã chuyển sang chế độ TẮT (OFF) từ {source} — đã lưu DB.", "WARNING")
             self.db.log_active(f"[MODE-OFF] Tam dung gui thong bao tu {source}.")
+        elif clean_mode == "schedule":
+            self.log(f"◷ Đã chuyển sang chế độ BẬT THEO LỊCH từ {source} — đã lưu DB.", "INFO")
+            self.db.log_active(f"[MODE-SCHEDULE] Bat che do theo lich tu {source}.")
         else:
-            self.log(f"▶️ Đã BẬT LẠI thông báo (ON) từ {source} — đã lưu vào DB.", "SUCCESS")
-            self.db.log_active(f"[MODE-ON] Khoi phuc gui thong bao tu {source}.")
+            self.log(f"▶ Đã chuyển sang chế độ BẬT LIÊN TỤC (24/7) từ {source} — đã lưu DB.", "SUCCESS")
+            self.db.log_active(f"[MODE-ON] Bat che do lien tuc 24/7 tu {source}.")
         self.notify_ui_refresh("state")
+
+    def toggle_power(self, source: str = "GUI") -> str:
+        """Nút nguồn riêng: Tắt <-> Bật lại đúng chế độ đang chọn trước đó (Liên tục / Theo lịch)."""
+        with self._state_lock:
+            is_on = self.is_bot_active
+            restore_mode = self._last_active_mode if self._last_active_mode in ("on", "schedule") else "on"
+        target_mode = "off" if is_on else restore_mode
+        self.set_bot_mode(target_mode, source=source)
+        return target_mode
+
+    def cycle_bot_mode(self, source: str = "GUI") -> str:
+        """Xoay vòng nhanh: on (Bật liên tục) -> schedule (Theo lịch) -> off (Tắt) -> on."""
+        order = ["on", "schedule", "off"]
+        with self._state_lock:
+            cur = self.bot_mode
+        next_mode = order[(order.index(cur) + 1) % len(order)] if cur in order else "on"
+        self.set_bot_mode(next_mode, source=source)
+        return next_mode
+
+    def set_bot_active(self, active: bool, source: str = "GUI") -> None:
+        self.set_bot_mode("on" if active else "off", source=source)
 
     def stop_all_alarms(self, notify_chrome: bool = True, source: str = "GUI") -> None:
         with self._state_lock:
@@ -273,10 +335,12 @@ class MonitorController:
         if not force:
             if not self.config.get("sound_enabled", True):
                 return False
-            allowed, reason = self.config.is_sound_allowed_now()
-            if not allowed:
-                self.log(f"🌙 {reason} — bỏ qua phát loa.", "INFO")
-                return False
+            # Chỉ áp dụng khung giờ loa khi đang ở chế độ 'schedule' (Bật theo lịch)
+            if self.bot_mode == "schedule":
+                allowed, reason = self.config.is_sound_allowed_now()
+                if not allowed:
+                    self.log(f"🌙 {reason} — bỏ qua phát loa.", "INFO")
+                    return False
 
         escalating = bool(self.config.get("escalating_volume", False))
         tts_rate = int(self.config.get("tts_rate", 165))
@@ -439,6 +503,51 @@ class MonitorController:
                 ).start()
             self.notify_ui_refresh("state")
 
+    def _clear_logout_state(self, reason: str = "") -> None:
+        was_logged_out = False
+        was_alerted = False
+        with self._state_lock:
+            if self.is_logged_out:
+                was_logged_out = True
+                was_alerted = self._logout_alert_sent
+                self.is_logged_out = False
+                self._logout_started_mono = 0.0
+                self._logout_alert_sent = False
+        if was_logged_out:
+            if not was_alerted:
+                self.log(
+                    f"✅ Trang web đã tự đăng nhập lại trong thời gian chờ ({reason}) — không cần báo động.",
+                    "SUCCESS",
+                )
+            elif self.sound.get_current_label() in ("RIS bị đăng xuất", "Chưa kết nối Chrome", "Mất kết nối Chrome"):
+                self.sound.stop()
+            self.notify_ui_refresh("state")
+
+    def _fire_logout_alert(self, waited_sec: int) -> None:
+        timestamp = self.get_now_full()
+        self.log(
+            f"⚠️ CẢNH BÁO: TRANG WEB RIS BỊ ĐĂNG XUẤT QUÁ {waited_sec}s! Chưa tự đăng nhập lại được.",
+            "ERROR",
+        )
+        self.db.log_active(f"[LOGOUT] Trang RIS bi logout qua {waited_sec}s chua tu login lai.")
+        if self.is_bot_active:
+            self.trigger_sound_for_event("warning", label="RIS bị đăng xuất")
+            if self.config.get("notify_on_logout", True):
+                threading.Thread(
+                    target=self.telegram.send_message,
+                    kwargs={
+                        "text": (
+                            f"⚠️ <b>CẢNH BÁO: TRANG RIS BỊ ĐĂNG XUẤT!</b>\n"
+                            f"⏱ Đã chờ kiểm chứng <b>{waited_sec} giây</b> nhưng chưa tự đăng nhập lại được.\n"
+                            f"🔄 Vui lòng kiểm tra màn hình máy trực.\n"
+                            f"⏰ Thời gian: {timestamp}"
+                        ),
+                        "bypass_schedule": (self.bot_mode == "on"),
+                    },
+                    daemon=True,
+                ).start()
+        self.notify_ui_refresh("state")
+
     def handle_http_action(self, data: Dict[str, Any]) -> Dict[str, Any]:
         action = data.get("action")
         timestamp = self.get_now_full()
@@ -454,6 +563,7 @@ class MonitorController:
                     self.force_stop_chrome_alarm = False
 
             count = int(data.get("count", 0))
+            self._clear_logout_state("nhận tín hiệu quét bình thường")
             if isinstance(data.get("patients"), list):
                 cleaned_waiting: List[Dict[str, Any]] = []
                 live_match_keys = set()
@@ -509,6 +619,7 @@ class MonitorController:
         elif action == "NEW_PATIENTS":
             with self._state_lock:
                 self.last_heartbeat_time = time.time()
+            self._clear_logout_state("có dữ liệu bệnh nhân mới")
             self._notify_chrome_startup_ready()
 
             patients = data.get("patients", [])
@@ -555,35 +666,37 @@ class MonitorController:
                 self.last_heartbeat_time = time.time()
             self._notify_chrome_startup_ready("🔑 Trang web đang ở màn hình đăng nhập.")
 
-            now_sec = time.time()
-            if now_sec - self.last_logout_alert_time > 60:
-                self.last_logout_alert_time = now_sec
-                self.log("⚠️ CẢNH BÁO: TRANG WEB RIS BỊ ĐĂNG XUẤT! Đang tự động đăng nhập lại...", "ERROR")
-                self.db.log_active("[LOGOUT] Trang RIS bi logout! Dang tu dong dang nhap lai...")
-                if self.is_bot_active:
-                    self.trigger_sound_for_event("warning", label="RIS bị đăng xuất")
-                    if self.config.get("notify_on_logout", True):
-                        threading.Thread(
-                            target=self.telegram.send_message,
-                            args=(
-                                f"⚠️ <b>CẢNH BÁO: TRANG RIS BỊ ĐĂNG XUẤT!</b>\n"
-                                f"🔄 Hệ thống đang tự động đăng nhập lại...\n"
-                                f"⏰ Thời gian: {timestamp}",
-                            ),
-                            daemon=True,
-                        ).start()
+            grace_sec = max(0, int(self.config.get("logout_grace_sec", 60)))
+            fire_now = False
+            first_seen = False
+            with self._state_lock:
+                if not self.is_logged_out:
+                    self.is_logged_out = True
+                    self._logout_started_mono = time.monotonic()
+                    self._logout_alert_sent = False
+                    first_seen = True
+                if grace_sec == 0 and not self._logout_alert_sent:
+                    self._logout_alert_sent = True
+                    fire_now = True
+
+            if fire_now:
+                self._fire_logout_alert(0)
+            elif first_seen:
+                self.log(
+                    f"ℹ️ Phát hiện trang web đăng xuất — chờ kiểm chứng {grace_sec}s để tự đăng nhập lại (tránh báo động giả).",
+                    "WARNING",
+                )
+                self.notify_ui_refresh("state")
             return {"status": "ok"}
 
         elif action == "AUTO_LOGIN_SUCCESS":
             with self._state_lock:
                 self.last_heartbeat_time = time.time()
             self._notify_chrome_startup_ready()
-            cur_label = self.sound.get_current_label()
-            if cur_label in ("RIS bị đăng xuất", "Chưa kết nối Chrome", "Mất kết nối Chrome"):
-                self.sound.stop()
-            custom_msg = data.get("message", "✅ Đã đăng nhập lại và chọn máy Siêu âm màu 4D!")
+            self._clear_logout_state("AUTO_LOGIN_SUCCESS")
+            custom_msg = data.get("message", "✅ Đã đăng nhập lại và chọn máy!")
             self.log(custom_msg.replace("<b>", "").replace("</b>", ""), "SUCCESS")
-            self.db.log_active("[AUTO-LOGIN-SUCCESS] Da dang nhap lai va chon rieng may Sieu am mau 4D.")
+            self.db.log_active("[AUTO-LOGIN-SUCCESS] Da dang nhap lai thanh cong.")
             if self.is_bot_active and self.config.get("notify_on_autologin", True):
                 threading.Thread(
                     target=self.telegram.send_message,
@@ -709,7 +822,11 @@ class MonitorController:
                 prio_tag = " [ƯU TIÊN]" if is_prio else ""
                 self.log(f"  👉 ({idx+1}/{len(to_send)}) BN: {p.get('name')}{prio_tag} — {p.get('indication')}", "NEW_CASE")
                 msg = self.format_patient_telegram_msg(p, is_priority=is_prio)
-                success = self.telegram.send_message(msg, include_viewers=True)
+                success = self.telegram.send_message(
+                    msg,
+                    include_viewers=True,
+                    bypass_schedule=(self.bot_mode == "on"),
+                )
                 if success:
                     self.log("     ✔ Gửi Telegram thành công!", "SUCCESS")
                     self.db.log_send("SUCCESS", p.get("patientCode", ""), p.get("name", ""))
@@ -777,6 +894,19 @@ class MonitorController:
                     )
                 self.notify_ui_refresh("state")
                 continue
+
+            # Kiểm tra hết thời gian kiểm chứng đăng xuất (mặc định 60s)
+            logout_grace = max(0, int(self.config.get("logout_grace_sec", 60)))
+            should_fire_logout = False
+            logout_waited = 0
+            with self._state_lock:
+                if self.is_logged_out and not self._logout_alert_sent:
+                    logout_waited = int(time.monotonic() - self._logout_started_mono)
+                    if logout_waited >= logout_grace:
+                        self._logout_alert_sent = True
+                        should_fire_logout = True
+            if should_fire_logout:
+                self._fire_logout_alert(logout_waited)
 
             if elapsed > disconnect_timeout:
                 if not self.is_disconnected_alerted:
@@ -917,10 +1047,18 @@ class MonitorController:
             )
 
         elif cmd in ["on", "/on"]:
-            self.set_bot_active(True, source="Telegram")
+            self.set_bot_mode("on", source="Telegram")
             _reply(
-                f"▶️ <b>ĐÃ BẬT LẠI THÔNG BÁO (ON)</b>\n"
-                f"🔔 Hệ thống đã khôi phục báo ca mới.\n"
+                f"▶️ <b>ĐÃ BẬT LIÊN TỤC (24/7)</b>\n"
+                f"🔔 Hệ thống báo mọi ca mới (bỏ qua khung giờ).\n"
+                f"⏰ Giờ PC: {self.get_now_full()}"
+            )
+
+        elif cmd in ["lich", "auto", "schedule", "/lich", "/auto", "/schedule"]:
+            self.set_bot_mode("schedule", source="Telegram")
+            _reply(
+                f"◷ <b>ĐÃ CHUYỂN SANG BẬT THEO LỊCH</b>\n"
+                f"📅 Bot sẽ báo loa & Telegram theo đúng các khung giờ đã cài.\n"
                 f"⏰ Giờ PC: {self.get_now_full()}"
             )
 
@@ -1071,8 +1209,12 @@ class MonitorController:
             else:
                 chrome_status = "connected"
 
-            sound_allowed, schedule_text = self.config.is_sound_allowed_now()
-            tg_allowed, tg_schedule_text = self.config.is_telegram_allowed_now()
+            if self.bot_mode == "on":
+                sound_allowed, schedule_text = True, "Bật liên tục 24/7 (bỏ qua khung giờ)"
+                tg_allowed, tg_schedule_text = True, "Gửi liên tục 24/7"
+            else:
+                sound_allowed, schedule_text = self.config.is_sound_allowed_now()
+                tg_allowed, tg_schedule_text = self.config.is_telegram_allowed_now()
 
             selected_machines = self.config.get_selected_machines()
             monitoring_summary = format_monitoring_summary(selected_machines)
@@ -1081,12 +1223,23 @@ class MonitorController:
                 str(self.config.get("app_title_custom", "")),
             )
 
+            if self.is_logged_out:
+                logout_elapsed = int(max(0.0, time.monotonic() - self._logout_started_mono))
+            else:
+                logout_elapsed = 0
+
             return {
                 "chrome_status": chrome_status,
+                "is_logged_out": self.is_logged_out,
+                "logout_elapsed_sec": logout_elapsed,
+                "logout_grace_sec": max(0, int(self.config.get("logout_grace_sec", 60))),
+                "logout_alert_sent": self._logout_alert_sent,
                 "elapsed_sec": elapsed,
                 "total_scans": self.total_scans_count,
                 "waiting_count": self.last_patient_count,
                 "is_bot_active": self.is_bot_active,
+                "bot_mode": self.bot_mode,
+                "last_active_mode": self._last_active_mode,
                 "is_alarm_playing": self.sound.is_playing(),
                 "alarm_remaining_sec": self.sound.get_alarm_remaining_sec(),
                 "alarm_label": self.sound.get_current_label(),

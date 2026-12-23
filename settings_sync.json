@@ -1,0 +1,152 @@
+{
+  "alarm_on_disconnect": false,
+  "alarm_on_startup_fail": true,
+  "always_on_top": false,
+  "app_title_custom": "",
+  "auto_exit_enabled": false,
+  "auto_exit_notify": true,
+  "auto_exit_stop_alarm": true,
+  "auto_exit_time": "07:00",
+  "auto_select_machines_in_chrome": true,
+  "auto_start_windows": false,
+  "auto_stop_on_vanish": true,
+  "blink_dot_color": "#ef4444",
+  "blink_dot_enabled": true,
+  "blink_dot_freq_hz": 0.8,
+  "blink_dot_only_active": true,
+  "blink_dot_size": 18,
+  "blink_dot_style": "pulse",
+  "bot_active": true,
+  "bot_mode": "on",
+  "chrome_disconnect_timeout_sec": 40,
+  "chrome_startup_timeout_sec": 60,
+  "confirm_on_close": true,
+  "custom_machines": [],
+  "db_retention_days": 7,
+  "escalating_volume": true,
+  "last_active_mode": "on",
+  "logout_grace_sec": 60,
+  "msg_prefix": "",
+  "msg_show_code": false,
+  "msg_show_diagnosis": true,
+  "msg_show_doctor": true,
+  "notify_on_autologin": true,
+  "notify_on_disconnect": true,
+  "notify_on_logout": true,
+  "notify_on_startup": true,
+  "prevent_screen_off": false,
+  "prevent_sleep": true,
+  "priority_keep_new_case_duration": true,
+  "priority_keywords": "cấp cứu, cap cuu, thai, 4d, đau bụng cấp",
+  "quiet_end": "13:30",
+  "quiet_hours_enabled": false,
+  "quiet_mute_telegram": false,
+  "quiet_start": "12:00",
+  "quiet_windows": [
+    {
+      "enabled": true,
+      "end": "13:30",
+      "start": "12:00"
+    },
+    {
+      "enabled": false,
+      "end": "06:00",
+      "start": "22:00"
+    }
+  ],
+  "screenshot_quality": 45,
+  "selected_machines": [
+    "Siêu âm màu 4D ARIETTA V60"
+  ],
+  "server_host": "127.0.0.1",
+  "server_port": 8989,
+  "sound_active_end": "13:30",
+  "sound_active_start": "11:30",
+  "sound_active_windows": [
+    {
+      "enabled": true,
+      "end": "13:30",
+      "start": "11:30"
+    },
+    {
+      "enabled": true,
+      "end": "06:30",
+      "start": "22:00"
+    },
+    {
+      "enabled": false,
+      "end": "22:00",
+      "start": "17:30"
+    }
+  ],
+  "sound_alert_mode": "short",
+  "sound_enabled": true,
+  "sound_new_case": {
+    "beep_ms": 180,
+    "custom_file": "",
+    "duration_sec": 1000,
+    "freq_hz": 880,
+    "interval_ms": 400,
+    "style": "music_box",
+    "volume": 100
+  },
+  "sound_schedule_mode": "always",
+  "sound_short_duration_sec": 5,
+  "sound_test": {
+    "duration_sec": 5
+  },
+  "sound_vanish": {
+    "beep_ms": 180,
+    "custom_file": "",
+    "duration_sec": 2,
+    "freq_hz": 784,
+    "interval_ms": 300,
+    "style": "game_clear",
+    "volume": 65
+  },
+  "sound_warning": {
+    "beep_ms": 200,
+    "custom_file": "",
+    "duration_sec": 15,
+    "freq_hz": 1200,
+    "interval_ms": 300,
+    "style": "game_clear",
+    "volume": 90
+  },
+  "start_minimized": false,
+  "telegram_active_windows": [
+    {
+      "enabled": true,
+      "end": "13:30",
+      "start": "11:30"
+    },
+    {
+      "enabled": true,
+      "end": "07:00",
+      "start": "17:30"
+    },
+    {
+      "enabled": false,
+      "end": "00:00",
+      "start": "00:00"
+    }
+  ],
+  "telegram_bot_token": "8953660361:AAErfGEkRrnBqx6i9hooDgrePMmLCg8CD0g",
+  "telegram_chat_id": "8063542446",
+  "telegram_enabled": true,
+  "telegram_max_batch": 5,
+  "telegram_schedule_mode": "always",
+  "telegram_send_delay_sec": 3.0,
+  "telegram_viewers": [],
+  "theme": "dark",
+  "tts_enabled": true,
+  "tts_rate": 165,
+  "tts_template": "Có bệnh nhân mới: {name}, {age} tuổi, {indication}",
+  "tts_voice": "vi-VN-HoaiMyNeural",
+  "vanish_confirm_scans": 1,
+  "vanish_notify_telegram": false,
+  "vanish_sound_enabled": true,
+  "window_height": 720,
+  "window_title": "",
+  "window_width": 1080
+}

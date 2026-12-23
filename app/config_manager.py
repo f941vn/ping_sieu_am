@@ -49,8 +49,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "auto_exit_stop_alarm": True,   # Tắt loa trước khi tự thoát
     "auto_start_windows": False,    # Tự khởi động cùng Windows
 
-    # --- Trạng thái hoạt động (ON / OFF) ---
+    # --- Trạng thái hoạt động 3 chế độ: "on" (liên tục 24/7) | "schedule" (theo lịch) | "off" (tắt) ---
     "bot_active": True,
+    "bot_mode": "on",
 
     # --- Telegram ---
     "telegram_enabled": True,
@@ -72,6 +73,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # --- Watchdog & Chrome ---
     "chrome_startup_timeout_sec": 60,
     "chrome_disconnect_timeout_sec": 40,
+    "logout_grace_sec": 60,          # Chờ kiểm chứng (giây) khi bị đăng xuất trước khi báo động (vd 60s = 1 phút)
     "alarm_on_disconnect": False,
     "alarm_on_startup_fail": True,
     "priority_keywords": "cấp cứu, cap cuu, thai, 4d, đau bụng cấp",
@@ -82,6 +84,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "sound_short_duration_sec": 5,     # Số giây kêu khi chọn chế độ ngắn hạn trên Trang Chính
     "escalating_volume": False,
     "tts_enabled": False,
+    "tts_voice": "vi-VN-HoaiMyNeural",  # vi-VN-HoaiMyNeural (Nữ) | vi-VN-NamMinhNeural (Nam)
     "tts_template": "Có bệnh nhân mới: {name}, {age} tuổi, {indication}",
     "tts_rate": 165,
 
@@ -189,44 +192,80 @@ class ConfigManager:
 
         if db_path:
             self.db_path = db_path
+            self._config["data_folder"] = os.path.dirname(os.path.abspath(db_path)) or DEFAULT_DATA_FOLDER
         else:
             self.db_path = os.path.join(DEFAULT_DATA_FOLDER, "database.db")
 
         self._db: DatabaseManager = DatabaseManager(self.db_path)
         self.load()
 
+    def _get_sync_json_path(self) -> str:
+        """File JSON đồng bộ luôn nằm cạnh database.db hiện tại (không bao giờ đụng sang DB khác)."""
+        folder = os.path.dirname(os.path.abspath(self.db_path)) or DEFAULT_DATA_FOLDER
+        return os.path.join(folder, "settings_sync.json")
+
+    def _write_sync_json_atomic(self, target_path: str = "") -> str:
+        target = target_path or self._get_sync_json_path()
+        folder = os.path.dirname(os.path.abspath(target))
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        data = copy.deepcopy(self._config)
+        data.pop("data_folder", None)
+        tmp_path = f"{target}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+        os.replace(tmp_path, target)
+        return target
+
     def load(self) -> Dict[str, Any]:
         with self._lock:
+            local_folder = os.path.dirname(os.path.abspath(self.db_path)) or DEFAULT_DATA_FOLDER
+            sync_json = os.path.join(local_folder, "settings_sync.json")
+            legacy_json = os.path.join(local_folder, "config.json")
+
             stored = self._db.get_all_settings()
             if stored:
                 merged = _deep_merge(DEFAULT_CONFIG, stored)
-                merged["data_folder"] = _normalize_data_folder(merged.get("data_folder", DEFAULT_DATA_FOLDER))
+                merged["data_folder"] = local_folder if "log_bot" in str(merged.get("data_folder", "")).lower() else _normalize_data_folder(merged.get("data_folder", local_folder))
+                # Đồng bộ bot_mode <-> bot_active nếu DB cũ chưa có bot_mode
+                if "bot_mode" not in stored:
+                    merged["bot_mode"] = "on" if bool(merged.get("bot_active", True)) else "off"
                 self._config = merged
-                # Đồng bộ lại nếu có key mặc định mới hoặc đường dẫn cũ
-                if (
+                needs_db_sync = (
                     stored.get("data_folder") != merged["data_folder"]
                     or any(k not in stored for k in DEFAULT_CONFIG)
-                ):
+                )
+                if needs_db_sync:
                     self.save()
-            else:
-                # Lần đầu chạy bản lưu DB: tự động chuyển dữ liệu từ config.json cũ (nếu có)
-                legacy_json = os.path.join(DEFAULT_DATA_FOLDER, "config.json")
-                loaded_legacy: Optional[Dict[str, Any]] = None
-                if os.path.exists(legacy_json):
+                elif not os.path.exists(sync_json):
                     try:
-                        with open(legacy_json, "r", encoding="utf-8") as f:
-                            data = json.load(f)
-                        if isinstance(data, dict):
-                            loaded_legacy = data
+                        self._write_sync_json_atomic(sync_json)
                     except Exception:
-                        loaded_legacy = None
+                        pass
+            else:
+                # Thứ tự khôi phục cho máy mới: settings_sync.json -> config.json -> mặc định
+                loaded_file: Optional[Dict[str, Any]] = None
+                for candidate in (sync_json, legacy_json):
+                    if os.path.exists(candidate):
+                        try:
+                            with open(candidate, "r", encoding="utf-8") as f:
+                                data = json.load(f)
+                            if isinstance(data, dict) and data:
+                                loaded_file = data
+                                break
+                        except Exception:
+                            continue
 
-                if loaded_legacy:
-                    merged = _deep_merge(DEFAULT_CONFIG, loaded_legacy)
-                    merged["data_folder"] = _normalize_data_folder(merged.get("data_folder", DEFAULT_DATA_FOLDER))
+                if loaded_file:
+                    loaded_file.pop("data_folder", None)
+                    merged = _deep_merge(DEFAULT_CONFIG, loaded_file)
+                    merged["data_folder"] = local_folder
+                    if "bot_mode" not in loaded_file:
+                        merged["bot_mode"] = "on" if bool(merged.get("bot_active", True)) else "off"
                     self._config = merged
                 else:
                     self._config = copy.deepcopy(DEFAULT_CONFIG)
+                    self._config["data_folder"] = local_folder
                 self.save()
 
             os.makedirs(self._config.get("data_folder", DEFAULT_DATA_FOLDER), exist_ok=True)
@@ -236,6 +275,11 @@ class ConfigManager:
         with self._lock:
             os.makedirs(self._config.get("data_folder", DEFAULT_DATA_FOLDER), exist_ok=True)
             self._db.set_many_settings(self._config)
+            # Ghi song song (atomic) ra settings_sync.json để luôn an toàn & sẵn sàng đồng bộ GitHub
+            try:
+                self._write_sync_json_atomic()
+            except Exception:
+                pass
 
     def get(self, key: str, default: Any = None) -> Any:
         with self._lock:
@@ -254,12 +298,15 @@ class ConfigManager:
             folder = self._config.get("data_folder", DEFAULT_DATA_FOLDER)
             os.makedirs(folder, exist_ok=True)
             if save_now:
-                # Nếu người dùng đổi thư mục dữ liệu, chuyển luôn database.db đích
                 target_db = os.path.join(folder, "database.db")
                 if os.path.abspath(target_db) != os.path.abspath(self.db_path):
                     self.db_path = target_db
                     self._db.set_db_path(target_db)
                 self._db.set_many_settings(self._config)
+                try:
+                    self._write_sync_json_atomic()
+                except Exception:
+                    pass
 
     def reset_defaults(self) -> Dict[str, Any]:
         with self._lock:
@@ -417,3 +464,30 @@ class ConfigManager:
             if not isinstance(raw, list):
                 return [DEFAULT_MACHINE_NAME]
             return [str(x).strip() for x in raw if str(x).strip()]
+
+    # ================== XUẤT / NHẬP ĐỒNG BỘ TOÀN BỘ CÀI ĐẶT ==================
+    def export_settings_json(self, filepath: str = "") -> str:
+        """Xuất toàn bộ cài đặt (gồm Telegram, âm thanh, lịch, máy chọn, giao diện...) ra JSON sạch."""
+        with self._lock:
+            return self._write_sync_json_atomic(filepath)
+
+    def import_settings_json(self, filepath: str = "") -> Tuple[bool, int]:
+        """Nhập toàn bộ cài đặt từ settings_sync.json vào đúng self._db cục bộ (không ghi đè DB khác)."""
+        target = filepath or self._get_sync_json_path()
+        if not os.path.exists(target):
+            return False, 0
+        with open(target, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        if not isinstance(loaded, dict):
+            return False, 0
+        loaded.pop("data_folder", None)
+        local_folder = os.path.dirname(os.path.abspath(self.db_path)) or DEFAULT_DATA_FOLDER
+        with self._lock:
+            self._config = _deep_merge(DEFAULT_CONFIG, loaded)
+            self._config["data_folder"] = local_folder
+            self._db.set_many_settings(self._config)
+            try:
+                self._write_sync_json_atomic()
+            except Exception:
+                pass
+        return True, len(loaded)

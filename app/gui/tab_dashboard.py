@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any, Dict
 
-from app.gui.widgets import RoundedCard, ToggleSwitch
+from app.gui.widgets import RoundedCard, RoundedCheckOption, ToggleSwitch
 from app.monitor_server import MonitorController
 
 
@@ -38,15 +38,15 @@ class DashboardTab(ttk.Frame):
             border_width=2,
             outer_bg=p["bg"],
             radius=20,
-            pad_x=28,
-            pad_y=14,
-            height=150,
+            pad_x=32,
+            pad_y=20,
+            height=196,
         )
         self.banner_card.pack(fill="both", expand=True, pady=(2, 12))
         inner = self.banner_card.inner
 
         left = tk.Frame(inner, bg=p["warning_soft"])
-        left.pack(side="left", fill="x", expand=True, padx=(0, 22), anchor="center")
+        left.pack(side="left", fill="x", expand=True, padx=(0, 26), anchor="center")
         self._banner_left = left
 
         self.lbl_banner_title = tk.Label(
@@ -54,17 +54,17 @@ class DashboardTab(ttk.Frame):
             text="Đang chờ kết nối trang siêu âm...",
             bg=p["warning_soft"],
             fg=p["warning_text"],
-            font=("Segoe UI", 22, "bold"),
+            font=("Segoe UI", 26, "bold"),
             anchor="w",
         )
-        self.lbl_banner_title.pack(fill="x", pady=(0, 8))
+        self.lbl_banner_title.pack(fill="x", pady=(0, 10))
 
         self.lbl_banner_sub = tk.Label(
             left,
             text="Hãy mở Google Chrome và vào trang phòng siêu âm 4D.",
             bg=p["warning_soft"],
             fg=p["fg_muted"],
-            font=("Segoe UI", 13),
+            font=("Segoe UI", 15),
             anchor="w",
             wraplength=680,
             justify="left",
@@ -77,12 +77,12 @@ class DashboardTab(ttk.Frame):
             border_color=p["warning"],
             border_width=2,
             outer_bg=p["warning_soft"],
-            radius=16,
-            pad_x=22,
+            radius=18,
+            pad_x=24,
             pad_y=12,
-            height=118,
+            height=138,
         )
-        self.waiting_card.configure(width=198)
+        self.waiting_card.configure(width=224)
         self.waiting_card.pack(side="right", anchor="center")
 
         w_inner = self.waiting_card.inner
@@ -91,31 +91,34 @@ class DashboardTab(ttk.Frame):
             text="ĐANG CHỜ",
             bg=p["surface"],
             fg=p["fg_muted"],
-            font=("Segoe UI", 12, "bold"),
+            font=("Segoe UI", 13, "bold"),
             anchor="center",
-        ).pack(fill="x", pady=(0, 2))
+        ).pack(fill="x", pady=(2, 2))
 
         self.lbl_waiting = tk.Label(
             w_inner,
             text="-- ca",
             bg=p["surface"],
             fg=p["accent"],
-            font=("Segoe UI", 34, "bold"),
+            font=("Segoe UI", 44, "bold"),
             anchor="center",
         )
         self.lbl_waiting.pack(fill="x")
 
-    def _make_toggle_row(self, parent, title_text: str, sub_text: str, var: tk.BooleanVar, on_toggle):
-        """Tạo 1 hàng tùy chọn gọn đẹp: nhãn chữ to bấm được + trạng thái + ToggleSwitch đồng màu."""
+    def _make_toggle_row(self, parent, grid_row: int, title_text: str, sub_text: str, var: tk.BooleanVar, on_toggle):
+        """Tạo 1 hàng tùy chọn trong lưới 4 hàng đều hệt nhau, căn giữa dọc tuyệt đối."""
         p = self.palette
-        wrap = tk.Frame(parent, bg=p["surface"])
-        wrap.pack(fill="x")
+        slot = tk.Frame(parent, bg=p["surface"])
+        slot.grid(row=grid_row, column=0, sticky="nsew")
 
-        top = tk.Frame(wrap, bg=p["surface"])
-        top.pack(fill="x", pady=(0, 4))
+        wrap = tk.Frame(slot, bg=p["surface"])
+        wrap.pack(fill="x", expand=True, anchor="center", pady=2)
+
+        text_col = tk.Frame(wrap, bg=p["surface"])
+        text_col.pack(side="left", fill="x", expand=True, padx=(0, 16))
 
         lbl_title = tk.Label(
-            top,
+            text_col,
             text=title_text,
             bg=p["surface"],
             fg=p["fg"],
@@ -123,38 +126,43 @@ class DashboardTab(ttk.Frame):
             anchor="w",
             cursor="hand2",
         )
-        lbl_title.pack(side="left")
+        lbl_title.pack(fill="x")
 
-        sw = ToggleSwitch(
-            top,
-            variable=var,
-            command=on_toggle,
-            on_color=p["ios_green"],   # Xanh lá iOS chuẩn cho cả 3 công tắc
-            off_color=p["border"],
-            parent_bg=p["surface"],
-            width=64,
-            height=32,
+        lbl_sub = tk.Label(
+            text_col,
+            text=sub_text,
+            bg=p["surface"],
+            fg=p["fg_muted"],
+            font=("Segoe UI", 13),
+            anchor="w",
         )
-        sw.pack(side="right", padx=(14, 0))
+        lbl_sub.pack(fill="x", pady=(1, 0))
+
+        right_col = tk.Frame(wrap, bg=p["surface"])
+        right_col.pack(side="right", anchor="center")
 
         lbl_state = tk.Label(
-            top,
+            right_col,
             text="Đang bật",
             bg=p["surface"],
             fg=p["ios_green_text"],
             font=("Segoe UI", 13, "bold"),
+            width=8,
+            anchor="e",
         )
-        lbl_state.pack(side="right")
+        lbl_state.pack(side="left", padx=(0, 12))
 
-        lbl_sub = tk.Label(
-            wrap,
-            text=sub_text,
-            bg=p["surface"],
-            fg=p["fg_muted"],
-            font=("Segoe UI", 12),
-            anchor="w",
+        sw = ToggleSwitch(
+            right_col,
+            variable=var,
+            command=on_toggle,
+            on_color=p["ios_green"],
+            off_color=p["border"],
+            parent_bg=p["surface"],
+            width=62,
+            height=32,
         )
-        lbl_sub.pack(fill="x")
+        sw.pack(side="left")
 
         def _click_label(_event=None):
             new_val = not bool(var.get())
@@ -173,56 +181,126 @@ class DashboardTab(ttk.Frame):
             border_width=1,
             outer_bg=p["bg"],
             radius=20,
-            pad_x=30,
-            pad_y=14,
-            height=312,
+            pad_x=28,
+            pad_y=8,
+            height=292,
         )
-        self.toggle_card.pack(fill="both", expand=True, pady=(0, 2))
+        self.toggle_card.pack(fill="x", pady=(0, 2))
         inner = self.toggle_card.inner
 
-        content = tk.Frame(inner, bg=p["surface"])
-        content.pack(fill="x", expand=True, anchor="center")
+        # Lưới 4 hàng ĐỀU NHAU, gọn gàng để nhường không gian cho khung hiển thị chính
+        grid_wrap = tk.Frame(inner, bg=p["surface"])
+        grid_wrap.pack(fill="both", expand=True)
+        grid_wrap.columnconfigure(0, weight=1)
+        for r in (0, 2, 4, 6):
+            grid_wrap.rowconfigure(r, weight=1, uniform="opt_equal_row")
 
-        tk.Label(
-            content,
-            text="Tùy chọn nhận thông báo",
+        # --- Hàng 1: Chế độ hoạt động (2 ô tích vuông chữ V: Liên tục / Theo lịch) ---
+        r0 = tk.Frame(grid_wrap, bg=p["surface"])
+        r0.grid(row=0, column=0, sticky="nsew")
+
+        r0_wrap = tk.Frame(r0, bg=p["surface"])
+        r0_wrap.pack(fill="x", expand=True, anchor="center", pady=2)
+
+        r0_left = tk.Frame(r0_wrap, bg=p["surface"])
+        r0_left.pack(side="left", fill="x", expand=True, padx=(0, 16))
+
+        self.lbl_mode_caption = tk.Label(
+            r0_left,
+            text="Chế độ hoạt động",
             bg=p["surface"],
             fg=p["fg"],
-            font=("Segoe UI", 17, "bold"),
+            font=("Segoe UI", 15, "bold"),
             anchor="w",
-        ).pack(fill="x", pady=(0, 10))
+        )
+        self.lbl_mode_caption.pack(fill="x")
 
-        # 1. Gửi tin nhắn Telegram
+        self.lbl_mode_sub = tk.Label(
+            r0_left,
+            text="Chọn báo mọi lúc 24/7 hoặc chỉ báo theo các khung giờ đã cài đặt.",
+            bg=p["surface"],
+            fg=p["fg_muted"],
+            font=("Segoe UI", 13),
+            anchor="w",
+        )
+        self.lbl_mode_sub.pack(fill="x", pady=(1, 0))
+
+        r0_right = tk.Frame(r0_wrap, bg=p["surface"])
+        r0_right.pack(side="right", anchor="center")
+
+        init_active = self.controller.bot_mode if self.controller.bot_mode in ("on", "schedule") else getattr(self.controller, "_last_active_mode", "on")
+        self.chk_mode_cont = RoundedCheckOption(
+            r0_right,
+            text="Liên tục",
+            checked=(init_active == "on"),
+            command=lambda: self._on_mode_switch("on"),
+            parent_bg=p["surface"],
+            box_bg=p["entry_bg"],
+            border_color=p["border"],
+            active_color=p["ios_green"],
+            text_color=p["fg"],
+            muted_color=p["fg_muted"],
+            font=("Segoe UI", 14, "bold"),
+            width=128,
+            height=36,
+        )
+        self.chk_mode_cont.pack(side="left", padx=(0, 14))
+
+        self.chk_mode_sched = RoundedCheckOption(
+            r0_right,
+            text="Theo lịch",
+            checked=(init_active == "schedule"),
+            command=lambda: self._on_mode_switch("schedule"),
+            parent_bg=p["surface"],
+            box_bg=p["entry_bg"],
+            border_color=p["border"],
+            active_color=p["accent"],
+            text_color=p["fg"],
+            muted_color=p["fg_muted"],
+            font=("Segoe UI", 14, "bold"),
+            width=134,
+            height=36,
+        )
+        self.chk_mode_sched.pack(side="left")
+
+        tk.Frame(grid_wrap, bg=p["border"], height=1).grid(row=1, column=0, sticky="ew")
+
+        # --- Hàng 2: Gửi tin nhắn Telegram ---
         self.lbl_tg_title, self.lbl_tg_hint, self.lbl_tg_state, self.sw_telegram = self._make_toggle_row(
-            content,
+            grid_wrap, 2,
             "Gửi tin nhắn Telegram",
             "Nhận tin qua điện thoại khi có bệnh nhân mới.",
             self.tg_enabled_var,
             self._on_toggle_telegram,
         )
 
-        tk.Frame(content, bg=p["border"], height=1).pack(fill="x", pady=10)
+        tk.Frame(grid_wrap, bg=p["border"], height=1).grid(row=3, column=0, sticky="ew")
 
-        # 2. Phát loa liên tục (+ Đọc tên nếu bật TTS)
+        # --- Hàng 3: Phát loa liên tục (+ Đọc tên nếu bật TTS) ---
         self.lbl_cont_title, self.lbl_cont_hint, self.lbl_cont_state, self.sw_cont = self._make_toggle_row(
-            content,
+            grid_wrap, 4,
             "Phát loa báo bệnh nhân liên tục trên máy tính",
             "Kêu liên tục cho tới khi bấm tắt hoặc ca rời danh sách chờ.",
             self.snd_cont_var,
             self._on_toggle_continuous,
         )
 
-        tk.Frame(content, bg=p["border"], height=1).pack(fill="x", pady=10)
+        tk.Frame(grid_wrap, bg=p["border"], height=1).grid(row=5, column=0, sticky="ew")
 
-        # 3. Phát loa trong vòng N giây (+ Đọc tên nếu bật TTS)
+        # --- Hàng 4: Phát loa trong vòng N giây (+ Đọc tên nếu bật TTS) ---
         short_sec = max(1, int(self.controller.config.get("sound_short_duration_sec", 5)))
         self.lbl_short_title, self.lbl_short_hint, self.lbl_short_state, self.sw_short = self._make_toggle_row(
-            content,
+            grid_wrap, 6,
             f"Phát loa báo bệnh nhân trong vòng {short_sec} giây",
             f"Chỉ kêu nhẹ {short_sec} giây để không ồn phòng trực.",
             self.snd_short_var,
             self._on_toggle_short,
         )
+
+    def _on_mode_switch(self, new_mode: str) -> None:
+        if not self.controller.is_bot_active:
+            return
+        self.controller.set_bot_mode(new_mode, source="Công tắc Trang Chính")
 
     # ---------- Xử lý bật/tắt (lưu thẳng vào database.db) ----------
     def _on_toggle_telegram(self, enabled: bool) -> None:
@@ -342,23 +420,85 @@ class DashboardTab(ttk.Frame):
             self.lbl_cont_hint.configure(text=h_cont)
             self.lbl_short_hint.configure(text=h_short)
 
+        # Cập nhật 2 ô tích vuông chữ V: Liên tục / Theo lịch (mờ & khóa khi nút nguồn ĐANG TẮT)
+        bot_on = bool(snapshot.get("is_bot_active", True))
+        disp_mode = snapshot.get("bot_mode", "on")
+        if disp_mode not in ("on", "schedule"):
+            disp_mode = snapshot.get("last_active_mode", "on")
+        self.chk_mode_cont.set_state(checked=(disp_mode == "on"), enabled=bot_on)
+        self.chk_mode_sched.set_state(checked=(disp_mode == "schedule"), enabled=bot_on)
+        self.lbl_mode_caption.configure(
+            fg=p["fg"] if bot_on else p["fg_muted"],
+            text="Chế độ hoạt động" if bot_on else "Chế độ hoạt động (đang tắt nguồn)",
+        )
+        mode_sub_txt = (
+            "Đang bật mọi lúc 24/7 — bỏ qua khung giờ loa & Telegram."
+            if (bot_on and disp_mode == "on")
+            else (
+                "Đang chạy theo các khung giờ đã cài trong Âm Thanh & Cài Đặt."
+                if (bot_on and disp_mode == "schedule")
+                else "Bấm nút nguồn 'ĐANG TẮT' ở góc phải trên để mở lại chọn chế độ."
+            )
+        )
+        if self.lbl_mode_sub.cget("text") != mode_sub_txt:
+            self.lbl_mode_sub.configure(text=mode_sub_txt)
+
         if snapshot["is_alarm_playing"]:
             rem = snapshot["alarm_remaining_sec"]
-            self._set_banner(
-                p["danger_soft"], p["danger"],
-                f"Có bệnh nhân mới — Đang kêu ({rem}s)",
-                p["danger_text"],
-                "Nhấn nút TẮT LOA NGAY ở góc phải trên hoặc phím Space để tắt chuông.",
-                p["danger"],
-            )
+            alarm_lbl = str(snapshot.get("alarm_label", "")).strip()
+            lbl_low = alarm_lbl.lower()
+            if "đăng xuất" in lbl_low or "ris" in lbl_low:
+                self._set_banner(
+                    p["danger_soft"], p["danger"],
+                    f"Trang web bị đăng xuất — Đang kêu ({rem}s)",
+                    p["danger_text"],
+                    "Chưa tự đăng nhập lại được. Kiểm tra trình duyệt hoặc bấm TẮT LOA NGAY / Space.",
+                    p["danger"],
+                )
+            elif "kết nối" in lbl_low or "chrome" in lbl_low:
+                self._set_banner(
+                    p["danger_soft"], p["danger"],
+                    f"Mất kết nối trang trực — Đang kêu ({rem}s)",
+                    p["danger_text"],
+                    "Kiểm tra lại tab Google Chrome phòng trực hoặc bấm TẮT LOA NGAY / Space.",
+                    p["danger"],
+                )
+            else:
+                self._set_banner(
+                    p["danger_soft"], p["danger"],
+                    f"Có bệnh nhân mới — Đang kêu ({rem}s)",
+                    p["danger_text"],
+                    "Nhấn nút TẮT LOA NGAY ở góc phải trên hoặc phím Space để tắt chuông.",
+                    p["danger"],
+                )
         elif not snapshot["is_bot_active"]:
             self._set_banner(
                 p["warning_soft"], p["warning"],
-                "Phần mềm đang tạm tắt (OFF)",
+                "Phần mềm đang tạm tắt",
                 p["warning_text"],
-                "Hiện không báo loa và không gửi tin. Bấm nút ĐANG TẮT (OFF) để bật lại.",
+                "Bấm nút nguồn 'ĐANG TẮT' ở góc phải trên để bật lại (công tắc Liên tục / Theo lịch đang khóa).",
                 p["warning_text"],
             )
+        elif snapshot.get("is_logged_out", False):
+            l_el = int(snapshot.get("logout_elapsed_sec", 0))
+            l_gr = int(snapshot.get("logout_grace_sec", 60))
+            if snapshot.get("logout_alert_sent", False):
+                self._set_banner(
+                    p["danger_soft"], p["danger"],
+                    f"Trang web bị đăng xuất ({l_el}s)",
+                    p["danger_text"],
+                    "Chưa tự đăng nhập lại được — vui lòng kiểm tra cửa sổ Chrome phòng trực.",
+                    p["danger"],
+                )
+            else:
+                rem_wait = max(0, l_gr - l_el)
+                self._set_banner(
+                    p["warning_soft"], p["warning"],
+                    f"Đang kiểm chứng đăng xuất ({l_el}s/{l_gr}s)",
+                    p["warning_text"],
+                    f"Đang chờ trang web tự đăng nhập lại (còn {rem_wait}s trước khi báo động).",
+                    p["warning_text"],
+                )
         elif snapshot["chrome_status"] == "waiting":
             self._set_banner(
                 p["warning_soft"], p["warning"],
@@ -403,18 +543,28 @@ class DashboardTab(ttk.Frame):
         elif not snapshot.get("sound_allowed", True):
             self._set_banner(
                 p["accent_soft"], p["accent"],
-                "Đang hoạt động — Chưa tới giờ báo loa",
+                "Theo lịch — Chưa tới giờ báo loa",
                 p["accent_text"],
-                f"{sched_text}.",
+                f"{sched_text}  •  Bấm nút 'THEO LỊCH' nếu muốn bật liên tục 24/7.",
                 p["accent"],
             )
         else:
-            mode_desc = f"chế độ kêu {short_sec} giây" if mode == "short" else "chế độ kêu liên tục"
+            mode_desc = f"kêu {short_sec} giây" if mode == "short" else "kêu liên tục"
             read_desc = " + đọc tên tiếng Việt" if tts_on else ""
-            self._set_banner(
-                p["success_soft"], p["success"],
-                "Phần mềm đang hoạt động tốt",
-                p["success_text"],
-                f"Sẵn sàng báo bệnh nhân mới ({mode_desc}{read_desc}).",
-                p["success_text"],
-            )
+            bot_mode = snapshot.get("bot_mode", "on")
+            if bot_mode == "schedule":
+                self._set_banner(
+                    p["accent_soft"], p["accent"],
+                    "Đang bật theo lịch — Trong giờ báo",
+                    p["accent_text"],
+                    f"{sched_text} ({mode_desc}{read_desc}).",
+                    p["accent"],
+                )
+            else:
+                self._set_banner(
+                    p["success_soft"], p["success"],
+                    "Phần mềm đang bật liên tục",
+                    p["success_text"],
+                    f"Báo mọi bệnh nhân mới 24/7 ({mode_desc}{read_desc}).",
+                    p["success_text"],
+                )
