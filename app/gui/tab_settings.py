@@ -202,6 +202,7 @@ class SettingsTab(ttk.Frame):
         self._vars["telegram_enabled"] = tk.BooleanVar()
         ttk.Checkbutton(r, text="Bật gửi thông báo qua Telegram", variable=self._vars["telegram_enabled"]).pack(side="left")
         ttk.Button(r, text="📨 Gửi tin nhắn Test", style="Success.TButton", command=self._test_telegram).pack(side="right")
+        ttk.Button(r, text="🔍 Dò Chat ID", command=self._open_discover_chats).pack(side="right", padx=(0, 8))
 
         r = ttk.Frame(tg_box, style="Card.TFrame")
         r.pack(fill="x", pady=3)
@@ -214,9 +215,9 @@ class SettingsTab(ttk.Frame):
 
         r = ttk.Frame(tg_box, style="Card.TFrame")
         r.pack(fill="x", pady=3)
-        ttk.Label(r, text="Chat ID:", style="Card.TLabel", width=18).pack(side="left")
+        ttk.Label(r, text="Chat ID chính:", style="Card.TLabel", width=18).pack(side="left")
         self._vars["telegram_chat_id"] = tk.StringVar()
-        ttk.Entry(r, textvariable=self._vars["telegram_chat_id"], width=24).pack(side="left", padx=(0, 16))
+        ttk.Entry(r, textvariable=self._vars["telegram_chat_id"], width=20).pack(side="left", padx=(0, 12))
 
         ttk.Label(r, text="Giãn cách gửi (giây):", style="Card.TLabel").pack(side="left", padx=(0, 4))
         self._vars["telegram_send_delay_sec"] = tk.DoubleVar(value=3.0)
@@ -258,6 +259,20 @@ class SettingsTab(ttk.Frame):
         self._vars["msg_prefix"] = tk.StringVar()
         ttk.Entry(r_pfx, textvariable=self._vars["msg_prefix"], width=28).pack(side="left", padx=(0, 10))
         ttk.Label(r_pfx, text="(vd: Phòng siêu âm 4D — để trống nếu không cần)", style="Muted.TLabel").pack(side="left")
+
+        r_sync = ttk.Frame(tg_box, style="Card.TFrame")
+        r_sync.pack(fill="x", pady=(6, 0))
+        self._vars["telegram_keep_local_on_sync"] = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            r_sync,
+            text="Giữ riêng tài khoản Telegram máy này khi đồng bộ GitHub (sync_pull.py)",
+            variable=self._vars["telegram_keep_local_on_sync"],
+        ).pack(side="left")
+        ttk.Label(
+            r_sync,
+            text="  •  Mỗi máy độc lập nên tạo Bot Token riêng qua @BotFather.",
+            style="Muted.TLabel",
+        ).pack(side="left")
 
         # 1a. Lịch gửi tin nhắn Telegram (3 khung giờ linh hoạt)
         tg_sched = ttk.LabelFrame(self.inner, text="LỊCH GỬI TIN NHẮN TELEGRAM (HỖ TRỢ 3 KHUNG GIỜ LINH HOẠT)", padding=12)
@@ -306,7 +321,11 @@ class SettingsTab(ttk.Frame):
 
         ttk.Label(
             vw_box,
-            text="Chat ID ở khung trên là Admin (toàn quyền). Những người thêm bên dưới chỉ nhận tin hoặc chỉ xem danh sách, không thể tắt/bật bot hay chụp màn hình.",
+            text=(
+                "Chat ID ở khung trên là Admin (hỗ trợ cá nhân hoặc ID nhóm âm -100...). "
+                "Danh sách bên dưới cho phép thêm NHIỀU tài khoản cá nhân hoặc nhóm chat khác với quyền thấp hơn. "
+                "Trong nhóm chat chỉ nhận tin, Admin chính vẫn gửi lệnh điều khiển được."
+            ),
             style="Muted.TLabel",
             wraplength=980,
             justify="left",
@@ -750,6 +769,81 @@ class SettingsTab(ttk.Frame):
 
         threading.Thread(target=_job, daemon=True).start()
 
+    def _open_discover_chats(self) -> None:
+        token = self._vars["telegram_bot_token"].get().strip()
+        if not token:
+            messagebox.showwarning("Thiếu Bot Token", "Hãy nhập Bot Token trước rồi bấm 'Dò Chat ID'.")
+            return
+
+        def _fetch():
+            ok, chats, err = self.controller.telegram.discover_recent_chats(token_override=token)
+            self.after(0, lambda: self._show_discovered_chats_dialog(ok, chats, err))
+
+        threading.Thread(target=_fetch, daemon=True).start()
+
+    def _show_discovered_chats_dialog(self, ok: bool, chats: List[Dict[str, str]], err: str) -> None:
+        if not ok:
+            messagebox.showerror("Không dò được Chat ID", f"Lỗi: {err}\n\nMẹo: hãy nhắn '/start' vào bot (hoặc thêm bot vào nhóm rồi nhắn 1 tin bất kỳ) rồi thử lại.")
+            return
+        if not chats:
+            messagebox.showinfo(
+                "Chưa thấy tin nhắn mới",
+                "Chưa tìm thấy người dùng hoặc nhóm nào nhắn cho bot.\n\n"
+                "Hãy mở Telegram, nhắn bất kỳ tin gì cho bot (hoặc thêm bot vào nhóm chat rồi nhắn 1 tin), sau đó bấm 'Dò Chat ID' lại.",
+            )
+            return
+
+        dlg = tk.Toplevel(self)
+        dlg.title("Chọn Chat ID cá nhân / nhóm từ Telegram")
+        dlg.geometry("620x340")
+        dlg.configure(bg=self.palette["bg"])
+        dlg.transient(self.winfo_toplevel())
+        dlg.grab_set()
+
+        ttk.Label(
+            dlg,
+            text="Chọn 1 dòng bên dưới rồi bấm nút để điền tự động (nhóm chat có Chat ID âm như -100...):",
+            wraplength=580,
+        ).pack(anchor="w", padx=12, pady=(12, 8))
+
+        cols = ("title", "type", "chat_id")
+        tree = ttk.Treeview(dlg, columns=cols, show="headings", height=8, selectmode="browse")
+        tree.heading("title", text="Tên người / Tên nhóm")
+        tree.heading("type", text="Loại")
+        tree.heading("chat_id", text="Chat ID")
+        tree.column("title", width=260, anchor="w")
+        tree.column("type", width=120, anchor="center")
+        tree.column("chat_id", width=180, anchor="center")
+        tree.pack(fill="both", expand=True, padx=12)
+
+        type_map = {"private": "Cá nhân", "group": "Nhóm", "supergroup": "Siêu nhóm", "channel": "Kênh"}
+        for idx, c in enumerate(chats):
+            tree.insert("", "end", iid=str(idx), values=(c["title"], type_map.get(c["type"], c["type"]), c["chat_id"]))
+        if chats:
+            tree.selection_set("0")
+
+        btns = tk.Frame(dlg, bg=self.palette["bg"])
+        btns.pack(fill="x", padx=12, pady=12)
+
+        def _fill_admin():
+            sel = tree.selection()
+            if sel:
+                c = chats[int(sel[0])]
+                self._vars["telegram_chat_id"].set(c["chat_id"])
+                dlg.destroy()
+
+        def _fill_viewer():
+            sel = tree.selection()
+            if sel:
+                c = chats[int(sel[0])]
+                self._viewer_name_var.set(c["title"])
+                self._viewer_chat_id_var.set(c["chat_id"])
+                dlg.destroy()
+
+        ttk.Button(btns, text="Điền vào Chat ID chính (Admin)", style="Success.TButton", command=_fill_admin).pack(side="left", padx=(0, 8))
+        ttk.Button(btns, text="Điền vào ô Người nhận phụ / Nhóm", command=_fill_viewer).pack(side="left", padx=(0, 8))
+        ttk.Button(btns, text="Đóng", command=dlg.destroy).pack(side="right")
+
     def _refresh_viewers_tree(self) -> None:
         self.viewer_tree.delete(*self.viewer_tree.get_children())
         for idx, v in enumerate(self._viewers):
@@ -914,6 +1008,7 @@ class SettingsTab(ttk.Frame):
                 "telegram_bot_token": self._vars["telegram_bot_token"].get().strip(),
                 "telegram_chat_id": self._vars["telegram_chat_id"].get().strip(),
                 "telegram_viewers": list(self._viewers),
+                "telegram_keep_local_on_sync": bool(self._vars["telegram_keep_local_on_sync"].get()),
                 "telegram_send_delay_sec": max(0.5, float(self._vars["telegram_send_delay_sec"].get())),
                 "telegram_max_batch": max(1, int(self._vars["telegram_max_batch"].get())),
                 "screenshot_quality": max(10, min(95, int(self._vars["screenshot_quality"].get()))),

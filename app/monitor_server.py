@@ -1060,6 +1060,24 @@ class MonitorController:
                 f"⏰ Giờ PC: {self.get_now_full()}"
             )
 
+        elif cmd in ["test", "/test"]:
+            self.log(f"🧪 Nhận lệnh '{raw_text}'{who_tag} -> Đang gửi 1 ca bệnh giả lập để test toàn hệ thống...", "TELEGRAM")
+            self.db.log_active("[TEST-COMMAND] Gia lap 1 ca benh test tu Telegram.")
+            if bot_on:
+                _reply(
+                    f"🧪 <b>ĐÃ KÍCH HOẠT 1 CA BỆNH TEST!</b>\n"
+                    f"Hệ thống sẽ phát loa PC (+ đọc tên nếu bật), gửi tin bệnh nhân mẫu & ghi vào bảng Bệnh Nhân.\n"
+                    f"👉 Nhắn <b>ok</b> để tắt loa nếu đang kêu.\n"
+                    f"⏰ Giờ PC: {self.get_now_full()}"
+                )
+            else:
+                _reply(
+                    f"🧪 <b>ĐÃ GỬI CA BỆNH TEST (ĐANG Ở CHẾ ĐỘ TẮT - OFF)</b>\n"
+                    f"Ca test đã lưu vào database.db nhưng không kêu loa/gửi tin báo.\n"
+                    f"👉 Nhắn <b>on</b> để bật lại rồi gửi <b>test</b> nếu muốn kiểm tra báo động thật."
+                )
+            threading.Thread(target=self.simulate_new_patient, daemon=True).start()
+
         elif cmd in ["ok", "/ok"]:
             self.stop_all_alarms(notify_chrome=True, source="Telegram")
             self.db.log_active("[OK-COMMAND] Tat loa PC tu Telegram.")
@@ -1152,6 +1170,7 @@ class MonitorController:
                     "• <b>c</b> / <b>camera</b> — Chụp ảnh màn hình PC\n"
                     "• <b>ok</b> — Tắt loa cảnh báo ngay lập tức\n"
                     "• <b>loa</b> — Phát âm thanh kiểm tra loa PC\n"
+                    "• <b>test</b> — Gửi 1 ca bệnh giả lập để test toàn hệ thống\n"
                     "• <b>on</b> / <b>off</b> — Bật / Tạm dừng toàn bộ thông báo\n"
                     "• <b>mute</b> / <b>unmute</b> — Tắt / Mở riêng loa PC\n"
                     "• <b>snooze 15</b> — Tạm tắt loa 15 phút (tùy chọn số phút)\n"

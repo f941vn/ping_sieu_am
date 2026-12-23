@@ -58,6 +58,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "telegram_bot_token": "",
     "telegram_chat_id": "",
     "telegram_viewers": [],  # Danh sách người nhận phân quyền thấp hơn: [{"name": "...", "chat_id": "...", "role": "notify_only"|"viewer", "enabled": true}]
+    "telegram_keep_local_on_sync": False,  # True: giữ riêng token/chat_id/viewers/tiền tố của máy này khi chạy sync_pull.py
     "telegram_send_delay_sec": 3.0,
     "telegram_max_batch": 5,
     "screenshot_quality": 45,
@@ -471,8 +472,12 @@ class ConfigManager:
         with self._lock:
             return self._write_sync_json_atomic(filepath)
 
-    def import_settings_json(self, filepath: str = "") -> Tuple[bool, int]:
-        """Nhập toàn bộ cài đặt từ settings_sync.json vào đúng self._db cục bộ (không ghi đè DB khác)."""
+    def import_settings_json(self, filepath: str = "", keep_telegram: bool = False) -> Tuple[bool, int]:
+        """
+        Nhập toàn bộ cài đặt từ settings_sync.json vào đúng self._db cục bộ (không ghi đè DB khác).
+        Nếu keep_telegram=True HOẶC máy hiện tại đang bật 'telegram_keep_local_on_sync',
+        sẽ giữ nguyên tài khoản Telegram (token, chat_id, viewers, telegram_enabled, msg_prefix) của máy này.
+        """
         target = filepath or self._get_sync_json_path()
         if not os.path.exists(target):
             return False, 0
@@ -482,12 +487,28 @@ class ConfigManager:
             return False, 0
         loaded.pop("data_folder", None)
         local_folder = os.path.dirname(os.path.abspath(self.db_path)) or DEFAULT_DATA_FOLDER
+        tg_local_keys = (
+            "telegram_bot_token",
+            "telegram_chat_id",
+            "telegram_viewers",
+            "telegram_enabled",
+            "msg_prefix",
+            "telegram_keep_local_on_sync",
+        )
         with self._lock:
+            preserve_tg = bool(keep_telegram) or bool(self._config.get("telegram_keep_local_on_sync", False))
+            saved_tg = {k: copy.deepcopy(self._config.get(k)) for k in tg_local_keys if k in self._config} if preserve_tg else {}
             self._config = _deep_merge(DEFAULT_CONFIG, loaded)
+            if preserve_tg:
+                for k, v in saved_tg.items():
+                    self._config[k] = v
+                if keep_telegram:
+                    self._config["telegram_keep_local_on_sync"] = True
             self._config["data_folder"] = local_folder
             self._db.set_many_settings(self._config)
-            try:
-                self._write_sync_json_atomic()
-            except Exception:
-                pass
+            if not preserve_tg:
+                try:
+                    self._write_sync_json_atomic()
+                except Exception:
+                    pass
         return True, len(loaded)

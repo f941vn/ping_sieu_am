@@ -51,9 +51,14 @@ def import_settings_snapshot() -> None:
     try:
         from app.config_manager import ConfigManager
         cfg = ConfigManager()
-        ok, count = cfg.import_settings_json(sync_file)
+        keep_tg = "--keep-telegram" in sys.argv
+        was_local_tg = bool(cfg.get("telegram_keep_local_on_sync", False))
+        ok, count = cfg.import_settings_json(sync_file, keep_telegram=keep_tg)
         if ok:
-            print(f"[OK] Đã nạp {count} mục cài đặt (Telegram, loa, lịch, máy chọn, giao diện...) vào database.db!")
+            if keep_tg or was_local_tg:
+                print(f"[OK] Đã nạp {count} mục cài đặt (giữ nguyên tài khoản Telegram riêng của máy này)!")
+            else:
+                print(f"[OK] Đã nạp {count} mục cài đặt (Telegram, loa, lịch, máy chọn, giao diện...) vào database.db!")
     except Exception as e:
         print(f"[CẢNH BÁO] Không nạp được settings_sync.json: {e}")
 

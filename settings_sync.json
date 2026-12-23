@@ -134,6 +134,7 @@
   "telegram_bot_token": "8953660361:AAErfGEkRrnBqx6i9hooDgrePMmLCg8CD0g",
   "telegram_chat_id": "8063542446",
   "telegram_enabled": true,
+  "telegram_keep_local_on_sync": false,
   "telegram_max_batch": 5,
   "telegram_schedule_mode": "always",
   "telegram_send_delay_sec": 3.0,

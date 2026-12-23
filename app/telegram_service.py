@@ -5,6 +5,7 @@ import json
 import ssl
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -29,6 +30,7 @@ class TelegramService:
         self._ssl_context = ssl._create_unverified_context()
         self._stop_event = threading.Event()
         self._listener_thread: Optional[threading.Thread] = None
+        self._conflict_warned = False
 
     def _log(self, msg: str, level: str = "INFO") -> None:
         if self._logger:
@@ -39,11 +41,19 @@ class TelegramService:
         chat_id = str(self.config.get("telegram_chat_id", "")).strip()
         return token, chat_id
 
-    def _get_authorized_sender(self, incoming_chat_id: str) -> Optional[Tuple[str, str]]:
-        """Trả về (role, display_name) nếu chat_id được phép giao tiếp, ngược lại trả None."""
+    def _get_authorized_sender(self, incoming_chat_id: str, sender_user_id: str = "") -> Optional[Tuple[str, str]]:
+        """
+        Trả về (role, display_name) nếu chat_id (cá nhân hoặc nhóm -100...) được phép giao tiếp.
+        Trong nhóm chat (chat_id âm), nếu người gửi là Admin chính thì vẫn có full quyền Admin
+        kể cả khi nhóm chỉ được đặt ở chế độ notify_only.
+        """
         _, admin_chat_id = self._get_credentials()
         if admin_chat_id and incoming_chat_id == admin_chat_id:
             return "admin", "Admin"
+
+        is_group = str(incoming_chat_id).startswith("-")
+        if is_group and admin_chat_id and sender_user_id == admin_chat_id:
+            return "admin", "Admin (nhóm)"
 
         for viewer in self.config.get_telegram_viewers():
             if not viewer.get("enabled", True):
@@ -56,6 +66,52 @@ class TelegramService:
                 name = str(viewer.get("name", "")).strip() or v_id
                 return role, name
         return None
+
+    def discover_recent_chats(self, token_override: str = "") -> Tuple[bool, List[Dict[str, str]], str]:
+        """Dò danh sách Chat ID cá nhân/nhóm gần nhất từ getUpdates (không xóa hàng đợi)."""
+        token = str(token_override or "").strip() or self._get_credentials()[0]
+        if not token:
+            return False, [], "Chưa nhập Telegram Bot Token."
+        url = f"https://api.telegram.org/bot{token}/getUpdates?limit=30&timeout=0"
+        try:
+            with urllib.request.urlopen(url, timeout=10, context=self._ssl_context) as resp:
+                if resp.status != 200:
+                    return False, [], f"HTTP {resp.status}"
+                data = json.loads(resp.read().decode("utf-8"))
+                if not data.get("ok"):
+                    return False, [], str(data.get("description", "Lỗi Telegram API"))
+                seen: Dict[str, Dict[str, str]] = {}
+                for item in data.get("result", []):
+                    for key in ("message", "edited_message", "channel_post", "my_chat_member"):
+                        obj = item.get(key)
+                        if not isinstance(obj, dict):
+                            continue
+                        chat = obj.get("chat") or {}
+                        cid = str(chat.get("id", "")).strip()
+                        if not cid or cid in seen:
+                            continue
+                        ctype = str(chat.get("type", "private"))
+                        title = (
+                            str(chat.get("title", "")).strip()
+                            or " ".join(
+                                x for x in [str(chat.get("first_name", "")).strip(), str(chat.get("last_name", "")).strip()] if x
+                            )
+                            or str(chat.get("username", "")).strip()
+                            or cid
+                        )
+                        seen[cid] = {
+                            "chat_id": cid,
+                            "type": ctype,
+                            "title": title,
+                            "username": str(chat.get("username", "")).strip(),
+                        }
+                return True, list(seen.values()), ""
+        except urllib.error.HTTPError as e:
+            if e.code == 409:
+                return False, [], "HTTP 409: Bot Token này đang được máy khác dùng lắng nghe (nên tạo bot riêng qua @BotFather)."
+            return False, [], f"Lỗi HTTP {e.code}: {e.reason}"
+        except Exception as e:
+            return False, [], str(e)
 
     def _get_broadcast_chat_ids(self, include_viewers: bool = False) -> List[str]:
         """Danh sách chat_id cần nhận thông báo (loại trùng, giữ nguyên thứ tự)."""
@@ -248,10 +304,11 @@ class TelegramService:
                             last_update_id = item["update_id"]
                             msg_obj = item.get("message") or item.get("edited_message") or {}
                             incoming_chat_id = str(msg_obj.get("chat", {}).get("id", "")).strip()
+                            sender_user_id = str((msg_obj.get("from") or {}).get("id", "")).strip()
                             text = str(msg_obj.get("text", "")).strip()
                             if not incoming_chat_id or not text or not self._command_handler:
                                 continue
-                            auth = self._get_authorized_sender(incoming_chat_id)
+                            auth = self._get_authorized_sender(incoming_chat_id, sender_user_id=sender_user_id)
                             if not auth:
                                 continue
                             role, display_name = auth
@@ -264,6 +321,17 @@ class TelegramService:
                                 )
                             except Exception as e:
                                 self._log(f"Lỗi xử lý lệnh Telegram '{text}' từ {display_name}: {e}", "ERROR")
+                        self._conflict_warned = False
+            except urllib.error.HTTPError as e:
+                if e.code == 409 and not self._conflict_warned:
+                    self._conflict_warned = True
+                    self._log(
+                        "⚠️ Xung đột Telegram (409): Bot Token đang được dùng cùng lúc trên máy khác! "
+                        "Nên tạo Bot Token riêng qua @BotFather cho mỗi máy độc lập.",
+                        "WARNING",
+                    )
+                if self._stop_event.wait(5 if e.code == 409 else 3):
+                    break
             except Exception:
                 if self._stop_event.wait(3):
                     break

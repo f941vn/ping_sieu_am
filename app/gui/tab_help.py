@@ -24,10 +24,13 @@ HỆ THỐNG BÁO BỆNH NHÂN SIÊU ÂM 4D — HƯỚNG DẪN NHANH
        – Hẹn giờ tự thoát phần mềm hằng ngày (vd: 07:00 sáng).
        – Tự khởi động cùng Windows & khởi động thu nhỏ.
 
-3. PHÂN QUYỀN TELEGRAM (TRONG MỤC CÀI ĐẶT)
-   • Admin (Chat ID chính): toàn quyền gửi mọi lệnh và chụp ảnh màn hình.
+3. PHÂN QUYỀN TELEGRAM & NHÓM CHAT (TRONG MỤC CÀI ĐẶT)
+   • Chat ID chính: hỗ trợ ID cá nhân hoặc ID nhóm (số âm, vd: -1001234567890).
    • Quyền "Nhận tin + xem ds/p/tk": nhận tin ca mới và chỉ xem ds, p, tk, help.
    • Quyền "Chỉ nhận tin": chỉ nhận thông báo ca mới, không gửi lệnh điều khiển được.
+   • Nút "Dò Chat ID": tự tìm ID người/nhóm vừa nhắn cho bot (không cần tra thủ công).
+   • Chạy trên nhiều máy: nên tạo Bot Token riêng qua @BotFather cho mỗi máy độc lập
+     và tích "Giữ riêng tài khoản Telegram máy này khi đồng bộ GitHub".
 
 4. CÁC LỆNH ĐIỀU KHIỂN QUA TELEGRAM
    • ds              : Danh sách ngắn gọn BN còn treo trên máy (tên, tuổi, chỉ định).
@@ -35,6 +38,7 @@ HỆ THỐNG BÁO BỆNH NHÂN SIÊU ÂM 4D — HƯỚNG DẪN NHANH
    • tk / stats      : Thống kê tổng số ca hôm nay & 5 bệnh nhân gần nhất.
    • ok              : (Admin) Tắt loa cảnh báo ngay từ xa.
    • loa             : (Admin) Bật loa kêu thử để kiểm tra âm lượng.
+   • test            : (Admin) Gửi 1 ca bệnh giả lập để test toàn hệ thống (loa + TTS + tin nhắn).
    • c  / camera     : (Admin) Chụp ảnh màn hình máy tính gửi về điện thoại.
    • off / on        : (Admin) Tạm tắt / bật lại thông báo (lưu trong database.db).
    • mute / unmute   : (Admin) Tắt / mở riêng loa PC (vẫn nhận tin Telegram).
