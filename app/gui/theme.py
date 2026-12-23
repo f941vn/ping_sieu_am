@@ -187,6 +187,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "surface": "#ffffff",       # Card trắng tinh
         "surface_alt": "#e9eff6",   # Nền nút phụ / hover nhẹ
         "border": "#d8e2ee",        # Viền mảnh nhẹ nhàng
+        "switch_off": "#cbd5e1",    # Rãnh công tắc tắt iOS Light rõ nét
         "fg": "#1e293b",            # Chữ xám đậm dễ đọc
         "fg_muted": "#64748b",      # Chữ phụ nhẹ nhàng
         "accent": "#0ea5e9",        # Xanh ngọc trời dịu (medical clean)
@@ -218,6 +219,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "surface": "#1c1c1e",       # Thẻ xám than Apple mịn sạch
         "surface_alt": "#2c2c2e",   # Nút phụ / hover iOS Tertiary
         "border": "#38383a",        # Đường viền mảnh iOS Separator
+        "switch_off": "#48484a",    # Rãnh công tắc tắt iOS Dark nổi bật trên #1c1c1e
         "fg": "#f5f5f7",            # Trắng Apple rõ nét
         "fg_muted": "#8e8e93",      # Xám phụ iOS chuẩn
         "accent": "#0a84ff",        # Xanh iOS Dark Blue

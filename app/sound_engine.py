@@ -237,6 +237,15 @@ class SoundEngine:
         self._is_shutting_down = False
 
         if PYGAME_AVAILABLE:
+            # Khởi tạo pygame mixer ở luồng nền để KHÔNG làm chậm lúc mở giao diện chính
+            threading.Thread(target=self._init_pygame_mixer, daemon=True).start()
+
+    def _init_pygame_mixer(self) -> None:
+        if not PYGAME_AVAILABLE or self._is_shutting_down:
+            return
+        with self._mixer_lock:
+            if self._pygame_ready or self._is_shutting_down:
+                return
             try:
                 pygame.mixer.init(frequency=22050, size=-16, channels=2, buffer=512)
                 pygame.mixer.set_num_channels(16)
@@ -317,14 +326,15 @@ class SoundEngine:
         """Tắt hẳn loa và giải phóng pygame mixer khi thoát phần mềm (không bao giờ còn tiếng sót lại)."""
         self._is_shutting_down = True
         self.stop()
-        if self._pygame_ready:
-            self._pygame_ready = False
-            try:
-                pygame.mixer.music.stop()
-                pygame.mixer.stop()
-                pygame.mixer.quit()
-            except Exception:
-                pass
+        with self._mixer_lock:
+            if self._pygame_ready:
+                self._pygame_ready = False
+                try:
+                    pygame.mixer.music.stop()
+                    pygame.mixer.stop()
+                    pygame.mixer.quit()
+                except Exception:
+                    pass
 
     # ---------- Phát 1 lần WAV / File ----------
     def _play_wav_once(

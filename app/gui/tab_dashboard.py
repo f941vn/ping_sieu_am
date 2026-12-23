@@ -42,7 +42,7 @@ class DashboardTab(ttk.Frame):
             pad_y=20,
             height=196,
         )
-        self.banner_card.pack(fill="both", expand=True, pady=(2, 12))
+        self.banner_card.pack(side="top", fill="both", expand=True, pady=(2, 12))
         inner = self.banner_card.inner
 
         left = tk.Frame(inner, bg=p["warning_soft"])
@@ -114,8 +114,35 @@ class DashboardTab(ttk.Frame):
         wrap = tk.Frame(slot, bg=p["surface"])
         wrap.pack(fill="x", expand=True, anchor="center", pady=2)
 
+        # Pack right_col TRƯỚC để công tắc ToggleSwitch (62×32) KHÔNG BAO GIỜ bị cắt/ép dù chữ mô tả dài!
+        right_col = tk.Frame(wrap, bg=p["surface"])
+        right_col.pack(side="right", anchor="center", padx=(12, 0))
+
+        lbl_state = tk.Label(
+            right_col,
+            text="Đang bật",
+            bg=p["surface"],
+            fg=p["ios_green_text"],
+            font=("Segoe UI", 13, "bold"),
+            width=8,
+            anchor="e",
+        )
+        lbl_state.pack(side="left", padx=(0, 12))
+
+        sw = ToggleSwitch(
+            right_col,
+            variable=var,
+            command=on_toggle,
+            on_color=p["ios_green"],
+            off_color=p.get("switch_off", p["border"]),
+            parent_bg=p["surface"],
+            width=62,
+            height=32,
+        )
+        sw.pack(side="left")
+
         text_col = tk.Frame(wrap, bg=p["surface"])
-        text_col.pack(side="left", fill="x", expand=True, padx=(0, 16))
+        text_col.pack(side="left", fill="x", expand=True)
 
         lbl_title = tk.Label(
             text_col,
@@ -138,32 +165,6 @@ class DashboardTab(ttk.Frame):
         )
         lbl_sub.pack(fill="x", pady=(1, 0))
 
-        right_col = tk.Frame(wrap, bg=p["surface"])
-        right_col.pack(side="right", anchor="center")
-
-        lbl_state = tk.Label(
-            right_col,
-            text="Đang bật",
-            bg=p["surface"],
-            fg=p["ios_green_text"],
-            font=("Segoe UI", 13, "bold"),
-            width=8,
-            anchor="e",
-        )
-        lbl_state.pack(side="left", padx=(0, 12))
-
-        sw = ToggleSwitch(
-            right_col,
-            variable=var,
-            command=on_toggle,
-            on_color=p["ios_green"],
-            off_color=p["border"],
-            parent_bg=p["surface"],
-            width=62,
-            height=32,
-        )
-        sw.pack(side="left")
-
         def _click_label(_event=None):
             new_val = not bool(var.get())
             var.set(new_val)
@@ -185,7 +186,7 @@ class DashboardTab(ttk.Frame):
             pad_y=8,
             height=292,
         )
-        self.toggle_card.pack(fill="x", pady=(0, 2))
+        self.toggle_card.pack(side="bottom", fill="x", pady=(0, 2), before=self.banner_card)
         inner = self.toggle_card.inner
 
         # Lưới 4 hàng ĐỀU NHAU, gọn gàng để nhường không gian cho khung hiển thị chính
@@ -202,8 +203,12 @@ class DashboardTab(ttk.Frame):
         r0_wrap = tk.Frame(r0, bg=p["surface"])
         r0_wrap.pack(fill="x", expand=True, anchor="center", pady=2)
 
+        # Pack r0_right TRƯỚC để 2 ô tích không bao giờ bị đẩy cắt khi thu nhỏ cửa sổ
+        r0_right = tk.Frame(r0_wrap, bg=p["surface"])
+        r0_right.pack(side="right", anchor="center", padx=(12, 0))
+
         r0_left = tk.Frame(r0_wrap, bg=p["surface"])
-        r0_left.pack(side="left", fill="x", expand=True, padx=(0, 16))
+        r0_left.pack(side="left", fill="x", expand=True)
 
         self.lbl_mode_caption = tk.Label(
             r0_left,
@@ -224,9 +229,6 @@ class DashboardTab(ttk.Frame):
             anchor="w",
         )
         self.lbl_mode_sub.pack(fill="x", pady=(1, 0))
-
-        r0_right = tk.Frame(r0_wrap, bg=p["surface"])
-        r0_right.pack(side="right", anchor="center")
 
         init_active = self.controller.bot_mode if self.controller.bot_mode in ("on", "schedule") else getattr(self.controller, "_last_active_mode", "on")
         self.chk_mode_cont = RoundedCheckOption(
@@ -406,13 +408,16 @@ class DashboardTab(ttk.Frame):
             self.snd_short_var.set(snd_on and mode == "short")
         self._refresh_toggle_texts()
 
-        tg_sched_text = snapshot.get("telegram_schedule_text", "Gửi Telegram cả ngày")
+        tg_sched_text = snapshot.get("telegram_schedule_text", "Gửi cả ngày")
         sched_text = snapshot.get("sound_schedule_text", "Sẵn sàng báo loa")
-        tts_note = "  •  Có đọc tên tiếng Việt" if tts_on else ""
+        bot_mode_val = snapshot.get("bot_mode", "on")
+        short_tg_sched = "Gửi 24/7" if bot_mode_val == "on" else tg_sched_text
+        short_snd_sched = "Bật 24/7" if bot_mode_val == "on" else sched_text
+        tts_note = "  •  Đọc tên tiếng Việt" if tts_on else ""
 
-        h_tg = f"Nhận tin qua điện thoại  •  {tg_sched_text}."
-        h_cont = f"Kêu liên tục tới khi tắt hoặc ca rời danh sách  •  {sched_text}{tts_note}."
-        h_short = f"Chỉ kêu nhẹ {short_sec} giây{tts_note}  •  {sched_text}."
+        h_tg = f"Nhận tin qua điện thoại  •  {short_tg_sched}."
+        h_cont = f"Kêu liên tục tới khi tắt / ca rời chờ  •  {short_snd_sched}{tts_note}."
+        h_short = f"Chỉ kêu nhẹ {short_sec}s  •  {short_snd_sched}{tts_note}."
         hints_key = (h_tg, h_cont, h_short)
         if hints_key != self._last_hints:
             self._last_hints = hints_key

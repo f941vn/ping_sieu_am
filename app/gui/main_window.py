@@ -30,6 +30,14 @@ class MainWindow:
         self._active_tab_key = "dashboard"
         self._nav_buttons: Dict[str, RoundedButton] = {}
         self._tabs: Dict[str, ttk.Frame] = {}
+        self._pending_logs: List[Tuple[str, str, str]] = []
+        self._tab_warmup_queue: List[str] = []
+        self.tab_dashboard = None
+        self.tab_patients = None
+        self.tab_logs = None
+        self.tab_sound = None
+        self.tab_settings = None
+        self.tab_help = None
 
         self.root = tk.Tk()
         self._apply_window_title()
@@ -40,20 +48,26 @@ class MainWindow:
         self.palette: Dict[str, str] = {}
         self.container = None
 
-        self._build_interface(self.config.get("theme", "light"))
+        self._build_interface(self.config.get("theme", "light"), defer_hidden_tabs=True)
         self._bind_shortcuts()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         if bool(self.config.get("start_minimized", False)):
             self.root.iconify()
 
-        # Khởi động server, watchdog, power state & Telegram listener
-        self.controller.start()
         self._refresh_header_and_kpis()
 
-        # Vòng lặp xử lý sự kiện từ các luồng nền
+        # Vẽ xong Trang Chính ngay lập tức, sau đó mới khởi chạy dịch vụ nền & tạo dần các tab ẩn
+        self.root.after(15, self._start_backend_async)
+        self.root.after(40, self._warmup_next_hidden_tab)
         self.root.after(150, self._poll_events)
         self.root.after(1000, self._periodic_status_tick)
+
+    def _start_backend_async(self) -> None:
+        if self._is_closing:
+            return
+        self.controller.start(run_async=True)
+        self._refresh_header_and_kpis()
 
     def _apply_window_title(self) -> None:
         custom_wt = str(self.config.get("window_title", "")).strip()
@@ -73,12 +87,20 @@ class MainWindow:
         pos_y = max(0, (scr_h - win_h) // 2 - 10)
         self.root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
 
-    def _build_interface(self, theme_name: str) -> None:
+    def _build_interface(self, theme_name: str, defer_hidden_tabs: bool = False) -> None:
         self.palette = apply_ttk_theme(self.root, theme_name)
         p = self.palette
 
         if self.container is not None:
             self.container.destroy()
+
+        self.tab_dashboard = None
+        self.tab_patients = None
+        self.tab_logs = None
+        self.tab_sound = None
+        self.tab_settings = None
+        self.tab_help = None
+        self._tabs = {}
 
         self.container = tk.Frame(self.root, bg=p["bg"])
         self.container.pack(fill="both", expand=True)
@@ -90,28 +112,64 @@ class MainWindow:
         self.content_area.pack(fill="both", expand=True, padx=16, pady=(0, 14))
 
         self.tab_dashboard = DashboardTab(self.content_area, self.controller, p)
-        self.tab_patients = PatientsTab(self.content_area, self.controller, p)
-        self.tab_logs = LogsTab(self.content_area, self.controller, p)
-        self.tab_sound = SoundTab(self.content_area, self.controller, p)
-        self.tab_settings = SettingsTab(
-            self.content_area,
-            self.controller,
-            p,
-            on_theme_change=self._switch_theme,
-            on_topmost_change=lambda top: self.root.attributes("-topmost", bool(top)),
-            on_settings_saved=self._on_settings_saved,
-        )
-        self.tab_help = HelpTab(self.content_area, p)
+        self._tabs["dashboard"] = self.tab_dashboard
 
-        self._tabs = {
-            "dashboard": self.tab_dashboard,
-            "patients": self.tab_patients,
-            "logs": self.tab_logs,
-            "sound": self.tab_sound,
-            "settings": self.tab_settings,
-            "help": self.tab_help,
-        }
+        if defer_hidden_tabs:
+            self._tab_warmup_queue = ["logs", "patients", "help", "settings", "sound"]
+        else:
+            self._tab_warmup_queue = []
+            for key in ("patients", "logs", "sound", "settings", "help"):
+                self._ensure_tab(key)
+
+        self._ensure_tab(self._active_tab_key)
         self._select_tab(self._active_tab_key)
+
+    def _ensure_tab(self, tab_key: str) -> ttk.Frame:
+        if tab_key in self._tabs and self._tabs[tab_key] is not None:
+            return self._tabs[tab_key]
+        p = self.palette
+        if tab_key == "dashboard":
+            self.tab_dashboard = DashboardTab(self.content_area, self.controller, p)
+            self._tabs["dashboard"] = self.tab_dashboard
+        elif tab_key == "patients":
+            self.tab_patients = PatientsTab(self.content_area, self.controller, p)
+            self._tabs["patients"] = self.tab_patients
+        elif tab_key == "logs":
+            self.tab_logs = LogsTab(self.content_area, self.controller, p)
+            self._tabs["logs"] = self.tab_logs
+            if self._pending_logs:
+                for t_str, lvl, msg in self._pending_logs:
+                    self.tab_logs.append_log(t_str, lvl, msg)
+                self._pending_logs.clear()
+        elif tab_key == "sound":
+            self.tab_sound = SoundTab(self.content_area, self.controller, p)
+            self._tabs["sound"] = self.tab_sound
+        elif tab_key == "settings":
+            self.tab_settings = SettingsTab(
+                self.content_area,
+                self.controller,
+                p,
+                on_theme_change=self._switch_theme,
+                on_topmost_change=lambda top: self.root.attributes("-topmost", bool(top)),
+                on_settings_saved=self._on_settings_saved,
+            )
+            self._tabs["settings"] = self.tab_settings
+        elif tab_key == "help":
+            self.tab_help = HelpTab(self.content_area, p)
+            self._tabs["help"] = self.tab_help
+        return self._tabs[tab_key]
+
+    def _warmup_next_hidden_tab(self) -> None:
+        if self._is_closing or not self._tab_warmup_queue:
+            return
+        next_key = self._tab_warmup_queue.pop(0)
+        if next_key not in self._tabs:
+            try:
+                self._ensure_tab(next_key)
+            except Exception:
+                pass
+        if self._tab_warmup_queue and not self._is_closing:
+            self.root.after(25, self._warmup_next_hidden_tab)
 
     def _build_top_header(self, parent) -> None:
         p = self.palette
@@ -247,16 +305,17 @@ class MainWindow:
             self._nav_buttons[key] = btn
 
     def _select_tab(self, tab_key: str) -> None:
-        if tab_key not in self._tabs:
+        if tab_key not in ("dashboard", "patients", "logs", "sound", "settings", "help"):
             tab_key = "dashboard"
         prev_tab = self._active_tab_key
         # Tự động lưu mềm các chỉnh sửa trong tab Âm Thanh khi chuyển sang tab khác (không bao giờ mất cài đặt!)
-        if prev_tab == "sound" and tab_key != "sound":
+        if prev_tab == "sound" and tab_key != "sound" and self.tab_sound is not None:
             try:
                 self.tab_sound.save_to_config(silent=True)
             except Exception:
                 pass
 
+        self._ensure_tab(tab_key)
         self._active_tab_key = tab_key
         p = self.palette
 
@@ -274,15 +333,15 @@ class MainWindow:
 
         # KHÔNG gọi load_from_config() đè mất dữ liệu đang chỉnh khi chuyển tab!
         # Chỉ đồng bộ các cờ nhanh (sound_enabled / telegram_enabled) hoặc làm mới danh sách ngày log
-        if tab_key == "dashboard":
+        if tab_key == "dashboard" and self.tab_dashboard is not None:
             self.tab_dashboard.sync_toggles_from_config()
-        elif tab_key == "logs":
+        elif tab_key == "logs" and self.tab_logs is not None:
             self.tab_logs.refresh_date_choices()
             self.tab_logs.reload_logs()
-        elif tab_key == "sound":
+        elif tab_key == "sound" and self.tab_sound is not None:
             self.tab_sound.sync_quick_flags()
             self.root.after_idle(lambda: self.tab_sound.canvas.configure(scrollregion=self.tab_sound.canvas.bbox("all")))
-        elif tab_key == "settings":
+        elif tab_key == "settings" and self.tab_settings is not None:
             self.tab_settings.sync_quick_flags()
             self.root.after_idle(lambda: self.tab_settings.canvas.configure(scrollregion=self.tab_settings.canvas.bbox("all")))
 
@@ -342,7 +401,12 @@ class MainWindow:
                 ev = self.controller.event_queue.get_nowait()
                 ev_type = ev.get("type")
                 if ev_type == "log":
-                    self.tab_logs.append_log(ev["time"], ev["level"], ev["message"])
+                    if self.tab_logs is not None:
+                        self.tab_logs.append_log(ev["time"], ev["level"], ev["message"])
+                    else:
+                        self._pending_logs.append((ev["time"], ev["level"], ev["message"]))
+                        if len(self._pending_logs) > 200:
+                            del self._pending_logs[:50]
                 elif ev_type == "state":
                     need_state_refresh = True
                 elif ev_type == "patients":
@@ -353,7 +417,7 @@ class MainWindow:
 
         if need_state_refresh:
             self._refresh_header_and_kpis()
-        if need_patients_refresh:
+        if need_patients_refresh and self.tab_patients is not None:
             self.tab_patients.refresh_table()
 
         if not self._is_closing:
@@ -389,7 +453,8 @@ class MainWindow:
         self._is_closing = True
         try:
             # Lưu tự động mọi thay đổi âm thanh đang mở trước khi thoát
-            self.tab_sound.save_to_config(silent=True)
+            if self.tab_sound is not None:
+                self.tab_sound.save_to_config(silent=True)
         except Exception:
             pass
         try:
@@ -471,8 +536,10 @@ class MainWindow:
 
         self._sync_blink_dot(snap)
         # Không truy vấn SQLite get_today_stats() mỗi giây trên luồng UI để giao diện luôn mượt 100%
-        self.tab_dashboard.refresh_status(snap)
-        self.tab_logs.refresh_status(snap)
+        if self.tab_dashboard is not None:
+            self.tab_dashboard.refresh_status(snap)
+        if self.tab_logs is not None:
+            self.tab_logs.refresh_status(snap)
 
     def _on_close(self) -> None:
         if self.config.get("confirm_on_close", True):

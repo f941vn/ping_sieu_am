@@ -104,14 +104,24 @@ class MonitorController:
         self.event_queue.put({"type": kind})
 
     # ================== KHỞI CHẠY / DỪNG HỆ THỐNG ==================
-    def start(self) -> None:
+    def start(self, run_async: bool = False) -> None:
         self._stop_event.clear()
         self.startup_time = time.time()
-        self.db.cleanup_old_records(int(self.config.get("db_retention_days", 7)))
-
-        self._start_http_server()
-        self.telegram.start_listener()
+        # SetThreadExecutionState trên Windows gắn theo từng luồng -> PHẢI gọi trên luồng gọi start() (main thread)
         self.apply_system_power_settings()
+
+        if run_async:
+            threading.Thread(target=self._start_background_services, daemon=True).start()
+        else:
+            self._start_background_services()
+
+    def _start_background_services(self) -> None:
+        if self._stop_event.is_set():
+            return
+        self._start_http_server()
+        if self._stop_event.is_set():
+            return
+        self.telegram.start_listener()
 
         self._watchdog_thread = threading.Thread(target=self._connection_watchdog, daemon=True)
         self._watchdog_thread.start()
@@ -124,6 +134,9 @@ class MonitorController:
             f"💾 Cơ sở dữ liệu: {self.db.db_path} (tự dọn quá {self.config.get('db_retention_days', 7)} ngày)",
             "INFO",
         )
+        # Dọn DB (có thể chạy VACUUM nặng) sau khi HTTP server & giao diện đã sẵn sàng
+        if not self._stop_event.is_set():
+            self.db.cleanup_old_records(int(self.config.get("db_retention_days", 7)))
 
     def apply_system_power_settings(self) -> None:
         prevent_sleep = bool(self.config.get("prevent_sleep", True))
@@ -885,13 +898,19 @@ class MonitorController:
                     self.trigger_sound_for_event("warning", label="Chưa kết nối Chrome")
                 if self.config.get("notify_on_startup", True):
                     off_note = "\n🔕 Chế độ đang <b>OFF</b> — bot chỉ nhắn 1 tin khởi động này." if not self.is_bot_active else ""
-                    self.telegram.send_message(
-                        f"🚨 <b>LỖI KHỞI ĐỘNG: KHÔNG KẾT NỐI ĐƯỢC CHROME!</b>\n"
-                        f"⚠️ Đã chạy <b>{waited_sec} giây</b> nhưng Chrome chưa vào trang phòng siêu âm.{off_note}\n"
-                        f"👉 Nhắn <b>ok</b> để tắt loa hoặc <b>c</b> để chụp màn hình kiểm tra.\n"
-                        f"⏰ Thời gian: {self.get_now_full()}",
-                        force=True,
-                    )
+                    threading.Thread(
+                        target=self.telegram.send_message,
+                        kwargs={
+                            "text": (
+                                f"🚨 <b>LỖI KHỞI ĐỘNG: KHÔNG KẾT NỐI ĐƯỢC CHROME!</b>\n"
+                                f"⚠️ Đã chạy <b>{waited_sec} giây</b> nhưng Chrome chưa vào trang phòng siêu âm.{off_note}\n"
+                                f"👉 Nhắn <b>ok</b> để tắt loa hoặc <b>c</b> để chụp màn hình kiểm tra.\n"
+                                f"⏰ Thời gian: {self.get_now_full()}"
+                            ),
+                            "force": True,
+                        },
+                        daemon=True,
+                    ).start()
                 self.notify_ui_refresh("state")
                 continue
 
@@ -918,12 +937,18 @@ class MonitorController:
                         if self.config.get("alarm_on_disconnect", False):
                             self.trigger_sound_for_event("warning", label="Mất kết nối Chrome")
                         if self.config.get("notify_on_disconnect", True):
-                            self.telegram.send_message(
-                                f"🚨 <b>CẢNH BÁO MẤT KẾT NỐI VỚI CHROME!</b>\n"
-                                f"⚠️ Đã ngừng nhận tín hiệu quét <b>{int(elapsed)} giây</b>.\n"
-                                f"🔍 Nguyên nhân: Tab web bị đơ/tắt, rớt mạng hoặc kẹt đăng nhập.\n"
-                                f"⏰ Thời gian: {self.get_now_full()}"
-                            )
+                            threading.Thread(
+                                target=self.telegram.send_message,
+                                kwargs={
+                                    "text": (
+                                        f"🚨 <b>CẢNH BÁO MẤT KẾT NỐI VỚI CHROME!</b>\n"
+                                        f"⚠️ Đã ngừng nhận tín hiệu quét <b>{int(elapsed)} giây</b>.\n"
+                                        f"🔍 Nguyên nhân: Tab web bị đơ/tắt, rớt mạng hoặc kẹt đăng nhập.\n"
+                                        f"⏰ Thời gian: {self.get_now_full()}"
+                                    ),
+                                },
+                                daemon=True,
+                            ).start()
                     self.notify_ui_refresh("state")
             else:
                 if self.is_disconnected_alerted:
@@ -932,11 +957,17 @@ class MonitorController:
                     self.log("✅ ĐÃ KHÔI PHỤC KẾT NỐI VỚI CHROME!", "SUCCESS")
                     self.db.log_active("[KHOI PHUC] Da ket noi lai voi Chrome.")
                     if self.is_bot_active and self.config.get("notify_on_disconnect", True):
-                        self.telegram.send_message(
-                            f"✅ <b>ĐÃ KHÔI PHỤC KẾT NỐI VỚI CHROME!</b>\n"
-                            f"🖥 Hệ thống tiếp tục quét máy Siêu âm màu 4D bình thường.\n"
-                            f"⏰ Thời gian: {self.get_now_full()}"
-                        )
+                        threading.Thread(
+                            target=self.telegram.send_message,
+                            kwargs={
+                                "text": (
+                                    f"✅ <b>ĐÃ KHÔI PHỤC KẾT NỐI VỚI CHROME!</b>\n"
+                                    f"🖥 Hệ thống tiếp tục quét máy Siêu âm màu 4D bình thường.\n"
+                                    f"⏰ Thời gian: {self.get_now_full()}"
+                                ),
+                            },
+                            daemon=True,
+                        ).start()
                     self.notify_ui_refresh("state")
 
     # ================== XỬ LÝ LỆNH TELEGRAM (CÓ PHÂN QUYỀN) ==================
