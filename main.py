@@ -1,4 +1,4 @@
-"""Điểm khởi chạy chính của phần mềm Ping Siêu Âm / Phòng Trực (Giao diện Tkinter)."""
+"""Điểm khởi chạy chính của phần mềm Ping Siêu Âm / Phòng Trực (Giao diện Tkinter).ok""" 
 
 import atexit
 import os
